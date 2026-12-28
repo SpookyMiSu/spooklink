@@ -16,6 +16,7 @@ import com.spooklink.app.data.AlertEvent
 import com.spooklink.app.data.ConnectionStatus
 import com.spooklink.app.data.PairedDevice
 import com.spooklink.app.data.PairingStore
+import com.spooklink.app.data.SessionPrefs
 import com.spooklink.app.data.SpookLinkRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,10 +32,15 @@ class SpookLinkService : Service() {
     private var alertsJob: Job? = null
     private var statusJob: Job? = null
 
-    private val alertHandler: (AlertEvent) -> Unit = { alert -> postAlert(alert) }
+    private val alertHandler: (AlertEvent) -> Unit = { alert ->
+        if (SessionPrefs.shouldNotify(alert.sessionId)) {
+            postAlert(alert)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        SessionPrefs.init(this)
         createChannels()
         SpookLinkRepository.addAlertHandler(alertHandler)
     }

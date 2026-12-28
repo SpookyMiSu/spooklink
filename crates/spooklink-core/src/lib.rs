@@ -5,6 +5,14 @@ use spooklink_protocol::{
     HookEvent, HookEventKind, PendingAction, PendingKind, SessionStatus, SessionView,
 };
 
+pub mod transcripts;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionSource {
+    Hook,
+    Transcript,
+}
+
 #[derive(Debug, Clone)]
 struct SessionState {
     session_id: String,
@@ -15,6 +23,8 @@ struct SessionState {
     started_at: DateTime<Utc>,
     last_activity_at: DateTime<Utc>,
     pending_action: Option<PendingAction>,
+    source: SessionSource,
+    source_key: String,
 }
 
 impl SessionState {
@@ -28,6 +38,8 @@ impl SessionState {
             started_at: now,
             last_activity_at: now,
             pending_action: None,
+            source: SessionSource::Hook,
+            source_key: String::new(),
         }
     }
 
@@ -76,6 +88,8 @@ impl SessionTracker {
             state.project = project;
         }
         state.last_activity_at = now;
+        state.source = SessionSource::Hook;
+        state.source_key.clear();
 
         match event.event {
             HookEventKind::SessionStart | HookEventKind::Unknown => {}
@@ -148,6 +162,71 @@ impl SessionTracker {
         }
 
         state.view()
+    }
+
+    pub fn apply_transcript_snapshot(
+        &mut self,
+        session_id: &str,
+        project: &str,
+        snapshot: &transcripts::TranscriptSnapshot,
+        now: DateTime<Utc>,
+    ) -> Option<SessionView> {
+        if session_id.trim().is_empty() {
+            return None;
+        }
+        let mut is_new = false;
+        let state = match self.sessions.get_mut(session_id) {
+            Some(state) => state,
+            None => {
+                is_new = true;
+                self.sessions.insert(
+                    session_id.to_string(),
+                    SessionState::new(session_id.to_string(), project.to_string(), now),
+                );
+                self.sessions.get_mut(session_id)?
+            }
+        };
+
+        if !is_new {
+            if state.source == SessionSource::Hook {
+                return None;
+            }
+            if state.source == SessionSource::Transcript && state.source_key == snapshot.last_event_key {
+                return None;
+            }
+            if let Some(stamp) = snapshot.last_activity_at {
+                if stamp < state.last_activity_at {
+                    return None;
+                }
+            }
+        }
+
+        if !project.is_empty() {
+            state.project = project.to_string();
+        }
+        state.status = snapshot.status;
+        state.tool = snapshot.tool.clone();
+        state.pending_action = snapshot.pending_action.clone();
+        if let Some(stamp) = snapshot.last_activity_at {
+            state.last_activity_at = stamp;
+        }
+        if let Some(stamp) = snapshot.started_at {
+            if is_new || stamp < state.started_at {
+                state.started_at = stamp;
+            }
+        }
+        state.source = SessionSource::Transcript;
+        state.source_key = snapshot.last_event_key.clone();
+        Some(state.view())
+    }
+
+    pub fn set_window(&mut self, session_id: &str, window_id: Option<String>) -> Option<SessionView> {
+        let state = self.sessions.get_mut(session_id)?;
+        if state.window_id == window_id {
+            return None;
+        }
+        state.window_id = window_id;
+        Some(state.view())
     }
 
     pub fn remove_session(&mut self, session_id: &str) -> Option<SessionView> {
@@ -282,6 +361,56 @@ mod tests {
         assert_eq!(
             waiting.pending_action.map(|action| action.kind),
             Some(PendingKind::Approval)
+        );
+    }
+
+    #[test]
+    fn transcript_snapshot_creates_session_and_keeps_window() {
+        let mut tracker = SessionTracker::new();
+        let snapshot = transcripts::TranscriptSnapshot {
+            status: SessionStatus::Working,
+            tool: Some("read_file".to_string()),
+            pending_action: None,
+            started_at: Some(Utc::now()),
+            last_activity_at: Some(Utc::now()),
+            last_event_key: "e1".to_string(),
+        };
+
+        let view = tracker
+            .apply_transcript_snapshot("sess-1", "demo", &snapshot, Utc::now())
+            .expect("new session");
+        assert_eq!(view.project, "demo");
+        assert_eq!(view.status, SessionStatus::Working);
+        assert_eq!(view.tool.as_deref(), Some("read_file"));
+
+        let same = tracker.apply_transcript_snapshot("sess-1", "demo", &snapshot, Utc::now());
+        assert!(same.is_none(), "mismo event key no debe emitir cambio");
+
+        let assigned = tracker
+            .set_window("sess-1", Some("win-1".to_string()))
+            .expect("window changed");
+        assert_eq!(assigned.window_id.as_deref(), Some("win-1"));
+    }
+
+    #[test]
+    fn hook_event_prevents_older_transcript_overwrite() {
+        let mut tracker = SessionTracker::new();
+        let hook_view = tracker.apply_hook_event(&event(HookEventKind::UserPromptSubmitted));
+        assert_eq!(hook_view.status, SessionStatus::Working);
+
+        let snapshot = transcripts::TranscriptSnapshot {
+            status: SessionStatus::Done,
+            tool: None,
+            pending_action: None,
+            started_at: None,
+            last_activity_at: None,
+            last_event_key: "old".to_string(),
+        };
+        let applied = tracker.apply_transcript_snapshot("s1", "demo", &snapshot, Utc::now());
+        assert!(applied.is_none());
+        assert_eq!(
+            tracker.get("s1").map(|view| view.status),
+            Some(SessionStatus::Working)
         );
     }
 }

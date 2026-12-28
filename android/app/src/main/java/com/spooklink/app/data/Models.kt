@@ -65,10 +65,25 @@ data class ClientAuth(
     val deviceId: String,
 )
 
+@Serializable
+data class ClientFocus(
+    val type: String = "session_focus",
+    val sessionId: String,
+)
+
+@Serializable
+data class FocusResultMessage(
+    val sessionId: String = "",
+    val ok: Boolean = false,
+    val windowId: String? = null,
+    val message: String? = null,
+)
+
 sealed interface DaemonIncoming {
     data class Snapshot(val value: SnapshotMessage) : DaemonIncoming
     data class SessionUpdated(val value: SessionView) : DaemonIncoming
     data class SessionRemoved(val sessionId: String) : DaemonIncoming
+    data class FocusResult(val value: FocusResultMessage) : DaemonIncoming
     data class AuthError(val code: String, val message: String) : DaemonIncoming
     data object Pong : DaemonIncoming
     data object Unknown : DaemonIncoming
@@ -98,6 +113,7 @@ interface DaemonListener {
 
 data class AlertEvent(
     val kind: String,
+    val sessionId: String,
     val title: String,
     val body: String,
 )

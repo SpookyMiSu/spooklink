@@ -1,0 +1,4 @@
+{"type":"user.message","data":{"content":"Lee el archivo"},"id":"u1","timestamp":"2026-12-28T22:00:00.000Z"}
+{"type":"assistant.turn_start","data":{"turnId":"1"},"id":"t1","timestamp":"2026-12-28T22:00:01.000Z"}
+{"type":"assistant.message","data":{"messageId":"m1","content":"","toolRequests":[{"toolCallId":"call-read","name":"read_file","arguments":"{\"filePath\":\"README.md\"}"}]},"id":"m1","timestamp":"2026-12-28T22:00:02.000Z"}
+{"type":"tool.execution_start","data":{"toolCallId":"call-read","toolName":"read_file"},"id":"s1","timestamp":"2026-12-28T22:00:03.000Z"}

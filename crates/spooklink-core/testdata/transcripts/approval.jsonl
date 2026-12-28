@@ -1,0 +1,4 @@
+{"type":"user.message","data":{"content":"Lista archivos"},"id":"u1","timestamp":"2026-12-28T22:00:00.000Z"}
+{"type":"assistant.turn_start","data":{"turnId":"1"},"id":"t1","timestamp":"2026-12-28T22:00:01.000Z"}
+{"type":"assistant.message","data":{"messageId":"m1","content":"","toolRequests":[{"toolCallId":"call-term","name":"run_in_terminal","arguments":"{\"command\":\"Get-ChildItem\"}"}]},"id":"m1","timestamp":"2026-12-28T22:00:02.000Z"}
+{"type":"assistant.turn_end","data":{"turnId":"1"},"id":"e1","timestamp":"2026-12-28T22:00:02.000Z"}

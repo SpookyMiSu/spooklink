@@ -12,7 +12,7 @@ import {
   resolveHookBinary,
   stopDaemonByRuntime,
 } from "./daemon";
-import { readRuntime, requestLocal } from "./runtime";
+import { pollFocus, readRuntime, requestLocal } from "./runtime";
 
 const execFile = promisify(cp.execFile);
 
@@ -47,6 +47,69 @@ export function activate(context: vscode.ExtensionContext): void {
     void sendHeartbeatIfRunning();
   }, 15_000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
+  const focusState = { active: true };
+  void focusLoop(focusState);
+  context.subscriptions.push({
+    dispose: () => {
+      focusState.active = false;
+    },
+  });
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function focusLoop(state: { active: boolean }): Promise<void> {
+  while (state.active) {
+    const runtime = readRuntime();
+    if (!runtime) {
+      await wait(2_000);
+      continue;
+    }
+    const health = await getHealth();
+    if (!health) {
+      await wait(2_000);
+      continue;
+    }
+    try {
+      const sessionId = await pollFocus(instanceId, runtime.localToken);
+      if (sessionId) {
+        await focusChat(sessionId);
+      }
+    } catch {
+      await wait(2_000);
+    }
+  }
+}
+
+async function focusChat(sessionId: string): Promise<void> {
+  const candidates = [
+    "workbench.action.chat.open",
+    "workbench.action.chat.focus",
+    "workbench.panel.chat.view.copilot.focus",
+  ];
+  try {
+    const commands = await vscode.commands.getCommands(true);
+    for (const command of candidates) {
+      if (!commands.includes(command)) {
+        continue;
+      }
+      try {
+        await vscode.commands.executeCommand(command);
+        vscode.window.setStatusBarMessage(
+          `SpookLink: chat enfocado (${sessionId.slice(0, 8)})`,
+          2_500,
+        );
+        return;
+      } catch {
+        // Probar el siguiente comando disponible.
+      }
+    }
+  } catch {
+    // Sin API de comandos disponible; solo se registra el intento.
+  }
+  vscode.window.setStatusBarMessage("SpookLink: solicitud de foco recibida", 2_500);
 }
 
 async function activateEngine(context: vscode.ExtensionContext): Promise<void> {
@@ -256,8 +319,10 @@ function windowRegistration(): {
   pid: number;
 } {
   const workspaces = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-  const workspaceName =
-    vscode.workspace.workspaceFolders?.[0]?.name ?? vscode.workspace.name ?? "Sin proyecto";
+  const workspaceFile = vscode.workspace.workspaceFile;
+  const workspaceName = workspaceFile
+    ? path.basename(workspaceFile.fsPath).replace(/\.code-workspace$/i, "")
+    : (vscode.workspace.workspaceFolders?.[0]?.name ?? vscode.workspace.name ?? "Sin proyecto");
   return {
     windowId: instanceId,
     workspaceName,

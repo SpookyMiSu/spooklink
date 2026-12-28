@@ -20,10 +20,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spooklink.app.data.ConnectionStatus
 import com.spooklink.app.data.PairedDevice
 import com.spooklink.app.data.PendingQuestion
+import com.spooklink.app.data.SessionPrefs
 import com.spooklink.app.data.SessionStatus
 import com.spooklink.app.data.SessionView
 import com.spooklink.app.data.SpookLinkRepository
@@ -47,6 +52,9 @@ fun SessionsScreen(
     val connection by SpookLinkRepository.connection.collectAsStateWithLifecycle()
     val equipment by SpookLinkRepository.equipment.collectAsStateWithLifecycle()
     val sessions by SpookLinkRepository.sessions.collectAsStateWithLifecycle()
+    val pinned by SessionPrefs.pinned.collectAsStateWithLifecycle()
+    val notifyOnlyPinned by SessionPrefs.notifyOnlyPinned.collectAsStateWithLifecycle()
+    val focusResult by SpookLinkRepository.focusResult.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -60,6 +68,30 @@ fun SessionsScreen(
             fontWeight = FontWeight.SemiBold,
         )
         ConnectionRow(connection, "${paired.host}:${paired.port}")
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Notificar solo sesiones seguidas",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Switch(
+                checked = notifyOnlyPinned,
+                onCheckedChange = { SessionPrefs.setNotifyOnlyPinned(it) },
+            )
+        }
+
+        focusResult?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
         if (sessions.isEmpty()) {
             Box(
@@ -75,12 +107,25 @@ fun SessionsScreen(
                 )
             }
         } else {
+            val sections = remember(sessions, pinned) { buildSections(sessions, pinned) }
+            val connected = connection == ConnectionStatus.Connected
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(sessions, key = { it.sessionId }) { session ->
-                    SessionCard(session)
+                sections.forEach { section ->
+                    item(key = "section-${section.title}") {
+                        SectionHeader(section.title, section.sessions.size)
+                    }
+                    items(section.sessions, key = { it.sessionId }) { session ->
+                        SessionCard(
+                            session = session,
+                            pinned = pinned.contains(session.sessionId),
+                            focusEnabled = connected,
+                            onTogglePin = { SessionPrefs.togglePin(session.sessionId) },
+                            onFocus = { SpookLinkRepository.focusSession(session.sessionId) },
+                        )
+                    }
                 }
             }
         }
@@ -92,6 +137,36 @@ fun SessionsScreen(
             Text("Desconectar")
         }
     }
+}
+
+data class SessionSection(val title: String, val sessions: List<SessionView>)
+
+private fun buildSections(sessions: List<SessionView>, pinned: Set<String>): List<SessionSection> {
+    val sections = mutableListOf<SessionSection>()
+    val pinnedSessions = sessions
+        .filter { pinned.contains(it.sessionId) }
+        .sortedByDescending { it.lastActivityAt }
+    if (pinnedSessions.isNotEmpty()) {
+        sections.add(SessionSection("Seguidas", pinnedSessions))
+    }
+    val others = sessions
+        .filterNot { pinned.contains(it.sessionId) }
+        .groupBy { it.project.ifBlank { "Sin proyecto" } }
+        .toSortedMap()
+    others.forEach { (project, list) ->
+        sections.add(SessionSection(project, list.sortedByDescending { it.lastActivityAt }))
+    }
+    return sections
+}
+
+@Composable
+private fun SectionHeader(title: String, count: Int) {
+    Text(
+        text = "$title · $count",
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable
@@ -117,7 +192,13 @@ private fun ConnectionRow(status: ConnectionStatus, target: String) {
 }
 
 @Composable
-private fun SessionCard(session: SessionView) {
+private fun SessionCard(
+    session: SessionView,
+    pinned: Boolean,
+    focusEnabled: Boolean,
+    onTogglePin: () -> Unit,
+    onFocus: () -> Unit,
+) {
     val status = SessionStatus.fromWire(session.status)
     val elapsed by produceState(initialValue = formatElapsed(session.startedAt), session.startedAt) {
         while (true) {
@@ -142,12 +223,20 @@ private fun SessionCard(session: SessionView) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = session.project.ifEmpty { "Sesion" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.project.ifEmpty { "Sesion" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (pinned) {
+                        Text(
+                            text = "Siguiendo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 StatusBadge(status)
             }
 
@@ -170,6 +259,22 @@ private fun SessionCard(session: SessionView) {
             val pending = session.pendingAction
             if (pending != null) {
                 PendingActionBlock(pending.title, pending.questions)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onFocus,
+                    enabled = focusEnabled,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Enfocar en VS Code")
+                }
+                TextButton(onClick = onTogglePin) {
+                    Text(if (pinned) "Dejar de seguir" else "Seguir")
+                }
             }
         }
     }

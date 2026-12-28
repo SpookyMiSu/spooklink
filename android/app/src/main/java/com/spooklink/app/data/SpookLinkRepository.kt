@@ -17,6 +17,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 enum class ConnectionStatus {
@@ -37,6 +38,11 @@ object SpookLinkRepository {
     private val _sessions = MutableStateFlow<List<SessionView>>(emptyList())
     val sessions: StateFlow<List<SessionView>> = _sessions
 
+    private val _focusResult = MutableStateFlow<String?>(null)
+    val focusResult: StateFlow<String?> = _focusResult
+
+    private val activeSocket = AtomicReference<WebSocket?>(null)
+
     private val alertHandlers = mutableListOf<(AlertEvent) -> Unit>()
 
     fun addAlertHandler(handler: (AlertEvent) -> Unit) {
@@ -48,9 +54,25 @@ object SpookLinkRepository {
     }
 
     fun reset() {
+        activeSocket.set(null)
         _connection.value = ConnectionStatus.Disconnected
         _equipment.value = null
         _sessions.value = emptyList()
+        _focusResult.value = null
+    }
+
+    fun focusSession(sessionId: String) {
+        val socket = activeSocket.get()
+        if (socket == null) {
+            _focusResult.value = "Sin conexion con el equipo"
+            return
+        }
+        val payload = json.encodeToString(ClientFocus.serializer(), ClientFocus(sessionId = sessionId))
+        socket.send(payload)
+    }
+
+    fun clearFocusResult() {
+        _focusResult.value = null
     }
 
     suspend fun runConnection(paired: PairedDevice) {
@@ -86,6 +108,7 @@ object SpookLinkRepository {
 
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                activeSocket.set(webSocket)
                 val auth = json.encodeToString(
                     ClientAuth.serializer(),
                     ClientAuth(token = paired.token, deviceId = paired.deviceId),
@@ -102,10 +125,12 @@ object SpookLinkRepository {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                activeSocket.compareAndSet(webSocket, null)
                 finish()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                activeSocket.compareAndSet(webSocket, null)
                 finish()
             }
         }
@@ -158,6 +183,14 @@ object SpookLinkRepository {
                 previousStatus.remove(incoming.sessionId)
                 return false
             }
+            is DaemonIncoming.FocusResult -> {
+                _focusResult.value = if (incoming.value.ok) {
+                    "Enfocando la ventana en VS Code"
+                } else {
+                    incoming.value.message ?: "No se pudo enfocar la ventana"
+                }
+                return false
+            }
             is DaemonIncoming.AuthError -> {
                 _connection.value = ConnectionStatus.Disconnected
                 return false
@@ -176,17 +209,20 @@ object SpookLinkRepository {
                     ?: "Copilot espera tu respuesta."
                 AlertEvent(
                     kind = "needs_input",
+                    sessionId = session.sessionId,
                     title = "$project espera tu respuesta",
                     body = body,
                 )
             }
             "done" -> AlertEvent(
                 kind = "done",
+                sessionId = session.sessionId,
                 title = "$project termino",
                 body = "El turno de Copilot termino.",
             )
             "error" -> AlertEvent(
                 kind = "error",
+                sessionId = session.sessionId,
                 title = "Error en $project",
                 body = "Copilot reporto un error no recuperable.",
             )
@@ -209,6 +245,9 @@ object SpookLinkRepository {
                 )
                 "session_removed" -> DaemonIncoming.SessionRemoved(
                     json.decodeFromJsonElement(SessionRemovedMessage.serializer(), root).sessionId,
+                )
+                "focus_result" -> DaemonIncoming.FocusResult(
+                    json.decodeFromJsonElement(FocusResultMessage.serializer(), root),
                 )
                 "error" -> {
                     val error = json.decodeFromJsonElement(ErrorMessage.serializer(), root)

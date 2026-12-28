@@ -1,19 +1,22 @@
 use std::{
+    collections::{HashMap, VecDeque},
     fs,
     net::{SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+mod watcher;
 
 use anyhow::{Context, Result};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Path as AxumPath, State,
     },
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -29,9 +32,10 @@ use spooklink_protocol::{
     DaemonMessage, EquipmentInfo, HookEvent, PairClaimRequest, PairClaimResponse, PairingPayload,
     SessionView, WindowRegistration, PROTOCOL_VERSION,
 };
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Notify};
 use tracing::{info, warn};
 use uuid::Uuid;
+use watcher::{workspace_storage_root, TranscriptWatcher, WatcherConfig};
 
 const DEFAULT_LOCAL_PORT: u16 = 17890;
 const DEFAULT_LAN_PORT: u16 = 17891;
@@ -116,6 +120,17 @@ struct ErrorResponse {
     message: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FocusPollResponse {
+    session_id: String,
+}
+
+#[derive(Debug, Clone)]
+struct FocusPending {
+    session_id: String,
+}
+
 type ApiError = (StatusCode, Json<ErrorResponse>);
 
 struct AppState {
@@ -129,6 +144,8 @@ struct AppState {
     devices: Mutex<Vec<DeviceRecord>>,
     pairing: Mutex<Option<PairingSession>>,
     windows: Mutex<Vec<WindowRegistration>>,
+    focus_queues: Mutex<HashMap<String, VecDeque<FocusPending>>>,
+    focus_notify: Notify,
     tx: broadcast::Sender<DaemonMessage>,
     data_dir: PathBuf,
 }
@@ -166,6 +183,8 @@ async fn main() -> Result<()> {
         devices: Mutex::new(devices),
         pairing: Mutex::new(None),
         windows: Mutex::new(Vec::new()),
+        focus_queues: Mutex::new(HashMap::new()),
+        focus_notify: Notify::new(),
         tx,
         data_dir: data_dir.clone(),
     });
@@ -178,6 +197,8 @@ async fn main() -> Result<()> {
         pid: std::process::id(),
     };
     write_json(&data_dir.join("runtime.json"), &runtime)?;
+
+    tokio::spawn(run_transcript_watcher(state.clone()));
 
     let local_app = router(state.clone());
     let local_addr: SocketAddr = ([127, 0, 0, 1], args.local_port).into();
@@ -234,6 +255,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/hooks/event", post(hook_event))
         .route("/v1/sessions", get(sessions))
         .route("/v1/windows", get(windows))
+        .route("/v1/windows/{window_id}/focus", get(focus_poll))
         .route("/v1/windows/register", post(window_register))
         .route("/v1/windows/heartbeat", post(window_heartbeat))
         .route("/v1/windows/unregister", post(window_unregister))
@@ -380,9 +402,12 @@ async fn hook_event(
 ) -> Result<Json<SessionView>, ApiError> {
     require_local(&state, &headers)?;
     let event = HookEvent::from_value(&payload);
+    let windows = windows_snapshot(&state).await;
     let view = {
         let mut tracker = state.tracker.lock().await;
-        tracker.apply_hook_event(&event)
+        let view = tracker.apply_hook_event(&event);
+        let window_id = resolve_window_id(&windows, event.cwd.as_deref(), &view.project);
+        tracker.set_window(&view.session_id, window_id).unwrap_or(view)
     };
     let _ = state
         .tx
@@ -412,10 +437,13 @@ async fn window_register(
     Json(registration): Json<WindowRegistration>,
 ) -> Result<Json<OkResponse>, ApiError> {
     require_local(&state, &headers)?;
-    let mut windows = state.windows.lock().await;
-    windows.retain(|item| item.window_id != registration.window_id);
-    info!("ventana registrada: {} ({})", registration.window_id, registration.workspace_name);
-    windows.push(registration);
+    {
+        let mut windows = state.windows.lock().await;
+        windows.retain(|item| item.window_id != registration.window_id);
+        info!("ventana registrada: {} ({})", registration.window_id, registration.workspace_name);
+        windows.push(registration);
+    }
+    reassign_session_windows(&state).await;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -425,15 +453,18 @@ async fn window_heartbeat(
     Json(registration): Json<WindowRegistration>,
 ) -> Result<Json<OkResponse>, ApiError> {
     require_local(&state, &headers)?;
-    let mut windows = state.windows.lock().await;
-    if let Some(existing) = windows
-        .iter_mut()
-        .find(|item| item.window_id == registration.window_id)
     {
-        *existing = registration;
-    } else {
-        windows.push(registration);
+        let mut windows = state.windows.lock().await;
+        if let Some(existing) = windows
+            .iter_mut()
+            .find(|item| item.window_id == registration.window_id)
+        {
+            *existing = registration;
+        } else {
+            windows.push(registration);
+        }
     }
+    reassign_session_windows(&state).await;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -446,6 +477,189 @@ async fn window_unregister(
     let mut windows = state.windows.lock().await;
     windows.retain(|item| item.window_id != registration.window_id);
     Ok(Json(OkResponse { ok: true }))
+}
+
+async fn focus_poll(
+    AxumPath(window_id): AxumPath<String>,
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if require_local(&state, &headers).is_err() {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized", "token local invalido").into_response();
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let pending = {
+            let mut queues = state.focus_queues.lock().await;
+            queues.get_mut(&window_id).and_then(|queue| queue.pop_front())
+        };
+        if let Some(pending) = pending {
+            info!(
+                "foco entregado a ventana {} para sesion {}",
+                window_id, pending.session_id
+            );
+            return Json(FocusPollResponse {
+                session_id: pending.session_id,
+            })
+            .into_response();
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let _ = tokio::time::timeout(remaining, state.focus_notify.notified()).await;
+    }
+}
+
+async fn windows_snapshot(state: &AppState) -> Vec<WindowRegistration> {
+    state.windows.lock().await.clone()
+}
+
+fn normalize_path(value: &str) -> String {
+    value
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+fn workspace_leaf(path: &str) -> String {
+    normalize_path(path)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .last()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn resolve_window_id(
+    windows: &[WindowRegistration],
+    cwd: Option<&str>,
+    project: &str,
+) -> Option<String> {
+    let project_norm = project.trim().to_lowercase();
+    let window_matches_project = |window: &WindowRegistration| -> bool {
+        if project_norm.is_empty() {
+            return false;
+        }
+        window.workspace_name.to_lowercase() == project_norm
+            || window
+                .workspaces
+                .iter()
+                .any(|workspace| workspace_leaf(workspace) == project_norm)
+    };
+
+    let cwd_norm = cwd.map(normalize_path).filter(|value| !value.is_empty());
+    if let Some(cwd) = cwd_norm.as_deref() {
+        let mut best: Option<(bool, usize, usize, String)> = None;
+        for window in windows {
+            for workspace in &window.workspaces {
+                let workspace_norm = normalize_path(workspace);
+                if workspace_norm.is_empty() {
+                    continue;
+                }
+                let matches = cwd == workspace_norm
+                    || cwd.starts_with(&format!("{workspace_norm}/"));
+                if !matches {
+                    continue;
+                }
+                let score = (
+                    window_matches_project(window),
+                    workspace_norm.len(),
+                    usize::MAX.saturating_sub(window.workspaces.len()),
+                );
+                let better = best
+                    .as_ref()
+                    .map(|(project_match, len, count, _)| score > (*project_match, *len, *count))
+                    .unwrap_or(true);
+                if better {
+                    best = Some((
+                        score.0,
+                        score.1,
+                        score.2,
+                        window.window_id.clone(),
+                    ));
+                }
+            }
+        }
+        if let Some((_, _, _, window_id)) = best {
+            return Some(window_id);
+        }
+    }
+
+    windows
+        .iter()
+        .find(|window| window_matches_project(window))
+        .map(|window| window.window_id.clone())
+}
+
+async fn reassign_session_windows(state: &Arc<AppState>) {
+    let windows = windows_snapshot(state).await;
+    let changed: Vec<SessionView> = {
+        let mut tracker = state.tracker.lock().await;
+        let snapshot = tracker.snapshot();
+        let mut changed = Vec::new();
+        for session in snapshot {
+            let window_id = resolve_window_id(&windows, None, &session.project);
+            if window_id.is_some() {
+                if let Some(updated) = tracker.set_window(&session.session_id, window_id) {
+                    changed.push(updated);
+                }
+            }
+        }
+        changed
+    };
+    for session in changed {
+        let _ = state.tx.send(DaemonMessage::SessionUpdated { session });
+    }
+}
+
+async fn enqueue_focus(state: &Arc<AppState>, window_id: &str, session_id: &str) {
+    {
+        let mut queues = state.focus_queues.lock().await;
+        let queue = queues.entry(window_id.to_string()).or_default();
+        if !queue.iter().any(|item| item.session_id == session_id) {
+            queue.push_back(FocusPending {
+                session_id: session_id.to_string(),
+            });
+        }
+    }
+    state.focus_notify.notify_waiters();
+}
+
+async fn run_transcript_watcher(state: Arc<AppState>) {
+    let Some(root) = workspace_storage_root() else {
+        info!("watcher de transcripts desactivado: sin carpeta workspaceStorage");
+        return;
+    };
+    info!("watcher de transcripts activo en {}", root.display());
+    let config = WatcherConfig::default();
+    let mut watcher = TranscriptWatcher::new();
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let now = Utc::now();
+        let updates = watcher.scan(&root, now, &config);
+        for update in updates {
+            let windows = windows_snapshot(&state).await;
+            let view = {
+                let mut tracker = state.tracker.lock().await;
+                match tracker.apply_transcript_snapshot(
+                    &update.session_id,
+                    &update.project,
+                    &update.snapshot,
+                    now,
+                ) {
+                    Some(view) => {
+                        let window_id = resolve_window_id(&windows, None, &view.project);
+                        tracker.set_window(&view.session_id, window_id).unwrap_or(view)
+                    }
+                    None => continue,
+                }
+            };
+            let _ = state.tx.send(DaemonMessage::SessionUpdated { session: view });
+        }
+    }
 }
 
 async fn ws_handler(State(state): State<Arc<AppState>>, ws: WebSocketUpgrade) -> impl IntoResponse {
@@ -531,10 +745,46 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                     let _ = send_message(&mut sender, &DaemonMessage::Pong).await;
                                 }
                                 spooklink_protocol::ClientMessage::SessionFocus { session_id } => {
-                                    let _ = state.tx.send(DaemonMessage::FocusRequest {
-                                        session_id,
-                                        window_id: None,
-                                    });
+                                    let session = state.tracker.lock().await.get(&session_id);
+                                    let result = match session {
+                                        Some(view) => {
+                                            let windows = windows_snapshot(&state).await;
+                                            let window_id = view.window_id.clone().or_else(|| {
+                                                resolve_window_id(&windows, None, &view.project)
+                                            });
+                                            match window_id {
+                                                Some(window_id) => {
+                                                    info!(
+                                                        "foco solicitado: sesion {} -> ventana {}",
+                                                        session_id, window_id
+                                                    );
+                                                    enqueue_focus(&state, &window_id, &session_id).await;
+                                                    DaemonMessage::FocusResult {
+                                                        session_id: session_id.clone(),
+                                                        ok: true,
+                                                        window_id: Some(window_id),
+                                                        message: None,
+                                                    }
+                                                }
+                                                None => DaemonMessage::FocusResult {
+                                                    session_id: session_id.clone(),
+                                                    ok: false,
+                                                    window_id: None,
+                                                    message: Some(
+                                                        "No hay una ventana de VS Code asociada a esta sesion."
+                                                            .to_string(),
+                                                    ),
+                                                },
+                                            }
+                                        }
+                                        None => DaemonMessage::FocusResult {
+                                            session_id,
+                                            ok: false,
+                                            window_id: None,
+                                            message: Some("La sesion ya no existe.".to_string()),
+                                        },
+                                    };
+                                    let _ = send_message(&mut sender, &result).await;
                                 }
                                 spooklink_protocol::ClientMessage::Auth { .. } => {}
                                 spooklink_protocol::ClientMessage::SessionPin { .. } => {}
@@ -695,4 +945,42 @@ fn cleanup_runtime() -> Result<()> {
     let path = data_dir()?.join("runtime.json");
     let _ = fs::remove_file(path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(id: &str, name: &str, workspaces: &[&str]) -> WindowRegistration {
+        WindowRegistration {
+            window_id: id.to_string(),
+            workspace_name: name.to_string(),
+            workspaces: workspaces.iter().map(|item| item.to_string()).collect(),
+            pid: None,
+        }
+    }
+
+    #[test]
+    fn prefers_single_project_window_over_multi_root_window() {
+        let windows = vec![
+            window(
+                "multi",
+                "reblish_front_v2",
+                &["c:\\work\\reblish_front_v2", "c:\\work\\spooklink"],
+            ),
+            window("single", "spooklink", &["c:\\work\\spooklink"]),
+        ];
+
+        let resolved = resolve_window_id(&windows, Some("c:\\work\\spooklink"), "spooklink");
+        assert_eq!(resolved.as_deref(), Some("single"));
+
+        let other = resolve_window_id(&windows, Some("c:\\work\\reblish_front_v2"), "reblish_front_v2");
+        assert_eq!(other.as_deref(), Some("multi"));
+    }
+
+    #[test]
+    fn unmatched_session_has_no_window() {
+        let windows = vec![window("single", "spooklink", &["c:\\work\\spooklink"])];
+        assert!(resolve_window_id(&windows, None, "Chat CLI").is_none());
+    }
 }

@@ -25,6 +25,10 @@ del teléfono desde el mismo entorno.
   daemon Rust `spooklinkd`, extensión VS Code con QR, bridge de hooks y app
   Android nueva con escáner QR, emparejamiento TLS con pinning, WebSocket,
   session tracker y notificaciones.
+- **Fase 1 entregada** (ver [docs/ESTADO-FASE1.md](docs/ESTADO-FASE1.md)):
+  watcher de transcripts con fixtures, resolución de sesión a ventana,
+  long-poll para enfocar el chat en VS Code, sesiones fijadas/seguidas y
+  filtro de notificaciones en la app.
 - Arquitectura aprobada: daemon Rust local por equipo (`spooklinkd`) +
   extensión VS Code fina en TypeScript + app Android nueva con Kotlin/Compose
   y core Rust/UniFFI. Un QR único por equipo para todas las ventanas de VS

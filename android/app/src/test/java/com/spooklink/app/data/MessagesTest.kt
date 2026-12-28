@@ -71,6 +71,17 @@ class MessagesTest {
     }
 
     @Test
+    fun parsesFocusResult() {
+        val parsed = json.decodeFromString(
+            FocusResultMessage.serializer(),
+            """{"type":"focus_result","sessionId":"s1","ok":true,"windowId":"w1"}""",
+        )
+        assertEquals("s1", parsed.sessionId)
+        assertTrue(parsed.ok)
+        assertEquals("w1", parsed.windowId)
+    }
+
+    @Test
     fun unknownStatusFallsBackToUnknown() {
         assertEquals(SessionStatus.Unknown, SessionStatus.fromWire("algo_nuevo"))
     }

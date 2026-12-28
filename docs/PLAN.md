@@ -309,7 +309,7 @@ Criterio de aceptación: la app o cliente de prueba conecta con el QR, valida la
 huella TLS y recibe un evento de hook en menos de 2 segundos; una web local se
 abre en el móvil con ADB inverso. No se toca el sistema de avisos actual.
 
-### Fase 1: MVP de monitor de chat (4 a 7 días)
+### Fase 1: MVP de monitor de chat (entregada 2026-12-28)
 
 - SessionTracker completo con estados normalizados y soporte multi-ventana.
 - Agregador de sesiones por equipo y agrupación por proyecto/ventana.

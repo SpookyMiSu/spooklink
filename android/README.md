@@ -13,11 +13,15 @@ compartido en Rust vía UniFFI.
 - Guarda el token del dispositivo cifrado con Android Keystore (AES-GCM).
 - Abre un WebSocket TLS con pinning (`wss://host:port/v1/ws`), se autentica y
   mantiene la lista de sesiones actualizada (`snapshot`, `session_updated`,
-  `session_removed`).
+  `session_removed`, `focus_result`).
 - Corre en un foreground service (`connectedDevice`) para mantener la conexión
   y mostrar notificaciones cuando una sesión pasa a `needs_input`, `done` o
   `error`.
 - Reconecta con backoff exponencial (1 s a 15 s).
+- Agrupa sesiones por proyecto, permite fijar/seguir sesiones y filtrar las
+  notificaciones para recibirlas solo de las sesiones seguidas.
+- Envía `session_focus` al daemon para enfocar la ventana/chat de VS Code y
+  muestra el resultado (`focus_result`).
 
 ## Estructura
 

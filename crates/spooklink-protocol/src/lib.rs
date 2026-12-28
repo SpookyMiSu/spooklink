@@ -77,6 +77,12 @@ pub enum DaemonMessage {
         session_id: String,
         window_id: Option<String>,
     },
+    FocusResult {
+        session_id: String,
+        ok: bool,
+        window_id: Option<String>,
+        message: Option<String>,
+    },
     Pong,
     Error {
         code: String,

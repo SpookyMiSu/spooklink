@@ -5,7 +5,9 @@ Extensión fina en TypeScript que:
 - arranca el daemon Rust local (`spooklinkd`) si está compilado;
 - registra esta ventana y sus workspaces en el daemon;
 - muestra el QR de emparejamiento único del equipo;
-- publica el puerto 9040 con `adb reverse` y abre una web local en el teléfono.
+- publica el puerto 9040 con `adb reverse` y abre una web local en el teléfono;
+- mantiene un long-poll autenticado para enfocar el panel de chat cuando la app
+  lo pide.
 
 Comandos:
 

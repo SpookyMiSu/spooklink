@@ -1,6 +1,6 @@
 # Protocolo de SpookLink (v1)
 
-Estado: borrador inicial de la Fase 0.
+Estado: vigente tras la Fase 1.
 
 ## 1. QR de emparejamiento
 
@@ -70,8 +70,8 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 | Tipo | Uso |
 |---|---|
 | `auth` | Autenticación inicial. |
-| `session.focus` | Pedir a VS Code que enfoque la ventana/chat de una sesión. |
-| `session.pin` | Fijar/seguir una sesión en el dispositivo. |
+| `session_focus` | Pedir a VS Code que enfoque la ventana/chat de una sesión. |
+| `session_pin` | Fijar/seguir una sesión en el dispositivo. |
 | `ping` | Latido. |
 
 ### Mensajes del daemon
@@ -79,8 +79,9 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 | Tipo | Uso |
 |---|---|
 | `snapshot` | Estado completo inicial o tras reconexión. |
-| `session.updated` | Cambio de estado, herramienta o pregunta pendiente. |
-| `session.removed` | Sesión cerrada o ventana desconectada. |
+| `session_updated` | Cambio de estado, herramienta o pregunta pendiente. |
+| `session_removed` | Sesión cerrada o ventana desconectada. |
+| `focus_result` | Resultado de `session_focus` (`ok`, `windowId`, `message`). |
 | `pong` | Respuesta a `ping`. |
 | `error` | Error de protocolo o autenticación. |
 
@@ -112,16 +113,33 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 
 Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
 
+## 4.1 Fuentes de datos y ventanas
+
+- Los hooks de Copilot llegan por `POST /v1/hooks/event` y tienen prioridad.
+- El daemon vigila las colas recientes de los transcripts de VS Code
+  (`workspaceStorage/*/GitHub.copilot-chat/transcripts/*.jsonl`) cada 2 s para
+  cubrir sesiones sin hooks activos. El formato se interpreta en
+  `spooklink-core::transcripts` y está cubierto con fixtures.
+- Cada sesión se asocia a la ventana de VS Code cuyo workspace coincide con el
+  `cwd` o el nombre del proyecto. En empate se prefiere la ventana de un solo
+  proyecto.
+- La extensión mantiene un long-poll autenticado en
+  `GET /v1/windows/{windowId}/focus` para recibir solicitudes de foco.
+
 ## 5. HTTP local
 
 | Método | Ruta | Uso |
 |---|---|---|
 | `GET` | `/health` | Salud del daemon (sin datos sensibles). |
+| `POST` | `/v1/pairing/start` | Generar QR y código efímero (requiere token local). |
 | `POST` | `/v1/pair/claim` | Canjear el código efímero del QR. |
 | `POST` | `/v1/hooks/event` | Eventos normalizados de `spooklink-hook`. |
+| `GET` | `/v1/sessions` | Snapshot de sesiones (token local). |
+| `GET` | `/v1/windows` | Ventanas de VS Code registradas (token local). |
 | `POST` | `/v1/windows/register` | Registro de una ventana de VS Code. |
 | `POST` | `/v1/windows/heartbeat` | Latido de ventana. |
 | `POST` | `/v1/windows/unregister` | Cierre de ventana. |
+| `GET` | `/v1/windows/{windowId}/focus` | Long-poll de foco para esa ventana. |
 
 Las rutas `/v1/*` requieren token local para la extensión o token de
 dispositivo para la app, según corresponda.
