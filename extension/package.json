@@ -40,6 +40,10 @@
       {
         "command": "spooklink.showPhone",
         "title": "SpookLink: Ver telefono"
+      },
+      {
+        "command": "spooklink.manageDevices",
+        "title": "SpookLink: Gestionar dispositivos"
       }
     ],
     "configuration": {

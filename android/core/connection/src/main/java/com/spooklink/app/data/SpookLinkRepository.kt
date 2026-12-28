@@ -41,6 +41,9 @@ object SpookLinkRepository {
     private val _focusResult = MutableStateFlow<String?>(null)
     val focusResult: StateFlow<String?> = _focusResult
 
+    private val _revoked = MutableStateFlow(false)
+    val revoked: StateFlow<Boolean> = _revoked
+
     private val activeSocket = AtomicReference<WebSocket?>(null)
 
     private val alertHandlers = mutableListOf<(AlertEvent) -> Unit>()
@@ -59,6 +62,7 @@ object SpookLinkRepository {
         _equipment.value = null
         _sessions.value = emptyList()
         _focusResult.value = null
+        _revoked.value = false
     }
 
     fun focusSession(sessionId: String) {
@@ -77,11 +81,14 @@ object SpookLinkRepository {
 
     suspend fun runConnection(paired: PairedDevice) {
         var backoff = 1_000L
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && !_revoked.value) {
             _connection.value = ConnectionStatus.Connecting
             val previousStatus = mutableMapOf<String, String>()
             val reached = connectOnce(paired, previousStatus)
             _connection.value = ConnectionStatus.Disconnected
+            if (_revoked.value) {
+                break
+            }
             if (reached) {
                 backoff = 1_000L
             }
@@ -193,6 +200,9 @@ object SpookLinkRepository {
             }
             is DaemonIncoming.AuthError -> {
                 _connection.value = ConnectionStatus.Disconnected
+                if (incoming.code == "revoked") {
+                    _revoked.value = true
+                }
                 return false
             }
             DaemonIncoming.Pong, DaemonIncoming.Unknown -> return false

@@ -32,6 +32,10 @@ del teléfono desde el mismo entorno.
 - **Fase 1b entregada** (ver [docs/ESTADO-FASE1B.md](docs/ESTADO-FASE1B.md)):
   motor ADB en el daemon, comando `SpookLink: Ver telefono` con capturas a
   ~1,5 fps, selector de dispositivo, clic, deslizamiento, Inicio y Atrás.
+- **Fase 2 entregada** (ver [docs/ESTADO-FASE2.md](docs/ESTADO-FASE2.md)):
+  app Android multi-módulo (core/feature), foreground service con notificación
+  de estado y acción de reconectar, canales de notificación de alta prioridad,
+  pantalla de Ajustes y revocación de dispositivos desde la extensión.
 - Arquitectura aprobada: daemon Rust local por equipo (`spooklinkd`) +
   extensión VS Code fina en TypeScript + app Android nueva con Kotlin/Compose
   y core Rust/UniFFI. Un QR único por equipo para todas las ventanas de VS

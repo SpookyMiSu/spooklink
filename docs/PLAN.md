@@ -342,7 +342,7 @@ Criterio de aceptación: se ve la pantalla del teléfono en VS Code con latencia
 de hasta 1 segundo por fotograma y se puede volver al inicio desde el panel.
 No se presenta como espejo de video fluido.
 
-### Fase 2: app Android de SpookLink (3 a 5 días)
+### Fase 2: app Android de SpookLink (entregada 2026-12-28)
 
 - App Kotlin/Compose multi-módulo con core Rust/UniFFI compartido.
 - Emparejamiento QR offline y conexión WSS con pinning TLS.

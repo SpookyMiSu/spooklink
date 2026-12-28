@@ -131,6 +131,19 @@ struct FocusPollResponse {
     session_id: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSummary {
+    device_id: String,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeRequest {
+    device_id: String,
+}
+
 #[derive(Debug, Clone)]
 struct FocusPending {
     session_id: String,
@@ -157,6 +170,7 @@ struct AppState {
     windows: Mutex<Vec<WindowRegistration>>,
     focus_queues: Mutex<HashMap<String, VecDeque<FocusPending>>>,
     focus_notify: Notify,
+    revocations: broadcast::Sender<String>,
     tx: broadcast::Sender<DaemonMessage>,
     data_dir: PathBuf,
 }
@@ -179,6 +193,7 @@ async fn main() -> Result<()> {
     let devices = load_devices(&data_dir)?;
     let local_token = random_token(24);
     let (tx, _) = broadcast::channel::<DaemonMessage>(128);
+    let (revocations, _) = broadcast::channel::<String>(32);
 
     let state = Arc::new(AppState {
         equipment: EquipmentInfo {
@@ -197,6 +212,7 @@ async fn main() -> Result<()> {
         windows: Mutex::new(Vec::new()),
         focus_queues: Mutex::new(HashMap::new()),
         focus_notify: Notify::new(),
+        revocations,
         tx,
         data_dir: data_dir.clone(),
     });
@@ -271,6 +287,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/adb/devices", get(adb_devices))
         .route("/v1/adb/screencap", get(adb_screencap))
         .route("/v1/adb/input", post(adb_input))
+        .route("/v1/devices", get(pair_devices))
+        .route("/v1/devices/revoke", post(revoke_device))
         .route("/v1/windows/register", post(window_register))
         .route("/v1/windows/heartbeat", post(window_heartbeat))
         .route("/v1/windows/unregister", post(window_unregister))
@@ -536,6 +554,59 @@ fn adb_api_error(adb_error: AdbError) -> ApiError {
     };
     let message = adb_error.message();
     (status, Json(ErrorResponse { error: "adb_error".to_string(), message }))
+}
+
+async fn pair_devices(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<DeviceSummary>>, ApiError> {
+    require_local(&state, &headers)?;
+    let devices = state.devices.lock().await;
+    Ok(Json(
+        devices
+            .iter()
+            .map(|device| DeviceSummary {
+                device_id: device.device_id.clone(),
+                name: device.name.clone(),
+            })
+            .collect(),
+    ))
+}
+
+async fn revoke_device(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<RevokeRequest>,
+) -> Result<Json<OkResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    let device_id = request.device_id.trim().to_string();
+    if device_id.is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_device",
+            "falta el dispositivo",
+        ));
+    }
+    let removed = {
+        let mut devices = state.devices.lock().await;
+        let before = devices.len();
+        devices.retain(|device| device.device_id != device_id);
+        let removed = devices.len() != before;
+        if removed {
+            save_devices(&state.data_dir, &devices)?;
+        }
+        removed
+    };
+    if !removed {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "dispositivo no encontrado",
+        ));
+    }
+    info!("dispositivo revocado: {}", device_id);
+    let _ = state.revocations.send(device_id);
+    Ok(Json(OkResponse { ok: true }))
 }
 
 async fn adb_devices(
@@ -806,6 +877,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
     info!("dispositivo conectado: {}", device_id);
     let mut rx = state.tx.subscribe();
+    let mut revocations = state.revocations.subscribe();
     let sessions = state.tracker.lock().await.snapshot();
     if send_message(
         &mut sender,
@@ -881,6 +953,25 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
+                }
+            }
+            revoked = revocations.recv() => {
+                match revoked {
+                    Ok(revoked_id) if revoked_id == device_id => {
+                        info!("cierre de sesion por revocacion: {}", device_id);
+                        let _ = send_message(
+                            &mut sender,
+                            &DaemonMessage::Error {
+                                code: "revoked".to_string(),
+                                message: "dispositivo revocado".to_string(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
             event = rx.recv() => {

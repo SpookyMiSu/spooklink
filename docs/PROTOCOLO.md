@@ -83,7 +83,7 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 | `session_removed` | Sesión cerrada o ventana desconectada. |
 | `focus_result` | Resultado de `session_focus` (`ok`, `windowId`, `message`). |
 | `pong` | Respuesta a `ping`. |
-| `error` | Error de protocolo o autenticación. |
+| `error` | Error de protocolo, autenticación o revocación (`code: "revoked"`). |
 
 ## 4. Modelo de sesión
 
@@ -143,6 +143,8 @@ Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
 | `GET` | `/v1/adb/devices` | Dispositivos ADB en estado `device` (token local). |
 | `GET` | `/v1/adb/screencap?serial=...` | Captura PNG del dispositivo (token local). |
 | `POST` | `/v1/adb/input` | Clic, deslizamiento, Inicio o Atrás con coordenadas validadas. |
+| `GET` | `/v1/devices` | Dispositivos emparejados (id y nombre, sin hashes). |
+| `POST` | `/v1/devices/revoke` | Revoca un dispositivo y cierra sus WebSocket. |
 
 Las rutas `/v1/*` requieren token local para la extensión o token de
 dispositivo para la app, según corresponda.

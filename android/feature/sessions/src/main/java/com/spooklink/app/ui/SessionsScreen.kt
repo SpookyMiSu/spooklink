@@ -47,7 +47,7 @@ import java.time.Instant
 @Composable
 fun SessionsScreen(
     paired: PairedDevice,
-    onDisconnect: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val connection by SpookLinkRepository.connection.collectAsStateWithLifecycle()
     val equipment by SpookLinkRepository.equipment.collectAsStateWithLifecycle()
@@ -131,10 +131,10 @@ fun SessionsScreen(
         }
 
         Button(
-            onClick = onDisconnect,
+            onClick = onOpenSettings,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Desconectar")
+            Text("Ajustes")
         }
     }
 }

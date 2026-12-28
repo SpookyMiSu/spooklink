@@ -25,6 +25,11 @@ interface PairingStartResponse {
   expiresAt: number;
 }
 
+interface DeviceSummary {
+  deviceId: string;
+  name: string;
+}
+
 const instanceId = randomUUID();
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -42,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.stopDaemon", () => stopDaemon()),
     vscode.commands.registerCommand("spooklink.installHooks", () => installHooks(context)),
     vscode.commands.registerCommand("spooklink.showPhone", () => showPhone(context)),
+    vscode.commands.registerCommand("spooklink.manageDevices", () => manageDevices()),
   );
 
   void activateEngine(context);
@@ -263,6 +269,66 @@ async function openWeb9040(): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`SpookLink: no se pudo abrir 9040: ${message}`);
+  }
+}
+
+async function manageDevices(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    void vscode.window.showInformationMessage("SpookLink: el motor no esta iniciado.");
+    return;
+  }
+  let devices: DeviceSummary[] = [];
+  try {
+    devices = await requestLocal<DeviceSummary[]>(
+      "GET",
+      "/v1/devices",
+      undefined,
+      runtime.localToken,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudieron listar los dispositivos: ${message}`);
+    return;
+  }
+
+  if (devices.length === 0) {
+    void vscode.window.showInformationMessage("SpookLink: no hay dispositivos emparejados.");
+    return;
+  }
+
+  const picked = await vscode.window.showQuickPick(
+    devices.map((device) => ({
+      label: device.name || "Telefono",
+      description: device.deviceId,
+      deviceId: device.deviceId,
+    })),
+    { placeHolder: "Elige un dispositivo para revocar su acceso" },
+  );
+  if (!picked) {
+    return;
+  }
+  const confirm = await vscode.window.showWarningMessage(
+    `Revocar el acceso de "${picked.label}"? Dejara de poder conectarse hasta emparejarlo de nuevo.`,
+    { modal: true },
+    "Revocar",
+  );
+  if (confirm !== "Revocar") {
+    return;
+  }
+  try {
+    await requestLocal(
+      "POST",
+      "/v1/devices/revoke",
+      { deviceId: picked.deviceId },
+      runtime.localToken,
+    );
+    void vscode.window.showInformationMessage(
+      `SpookLink: acceso revocado para ${picked.label}.`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudo revocar: ${message}`);
   }
 }
 

@@ -18,12 +18,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spooklink.app.data.PairingStore
 import com.spooklink.app.data.SessionPrefs
 import com.spooklink.app.data.SpookLinkRepository
 import com.spooklink.app.service.SpookLinkService
 import com.spooklink.app.ui.PairingScreen
 import com.spooklink.app.ui.SessionsScreen
+import com.spooklink.app.ui.SettingsScreen
 import com.spooklink.app.ui.SpookLinkTheme
 
 class MainActivity : ComponentActivity() {
@@ -43,7 +45,26 @@ class MainActivity : ComponentActivity() {
                     val context = LocalContext.current
                     val store = remember { PairingStore(context) }
                     var paired by remember { mutableStateOf(store.load()) }
+                    var showSettings by remember { mutableStateOf(false) }
                     val uri by pendingUri
+                    val revoked by SpookLinkRepository.revoked.collectAsStateWithLifecycle()
+
+                    LaunchedEffect(revoked) {
+                        if (revoked) {
+                            SpookLinkService.stop(context)
+                            store.clear()
+                            SpookLinkRepository.reset()
+                            showSettings = false
+                            paired = null
+                        }
+                    }
+
+                    LaunchedEffect(Unit) {
+                        if (store.load() == null && paired != null) {
+                            showSettings = false
+                            paired = null
+                        }
+                    }
 
                     val notificationPermission = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestPermission(),
@@ -70,15 +91,24 @@ class MainActivity : ComponentActivity() {
                             LaunchedEffect(device) {
                                 SpookLinkService.start(context)
                             }
-                            SessionsScreen(
-                                paired = device,
-                                onDisconnect = {
-                                    SpookLinkService.stop(context)
-                                    store.clear()
-                                    SpookLinkRepository.reset()
-                                    paired = null
-                                },
-                            )
+                            if (showSettings) {
+                                SettingsScreen(
+                                    paired = device,
+                                    onBack = { showSettings = false },
+                                    onDisconnect = {
+                                        SpookLinkService.stop(context)
+                                        store.clear()
+                                        SpookLinkRepository.reset()
+                                        showSettings = false
+                                        paired = null
+                                    },
+                                )
+                            } else {
+                                SessionsScreen(
+                                    paired = device,
+                                    onOpenSettings = { showSettings = true },
+                                )
+                            }
                         }
                     }
                 }
