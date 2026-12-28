@@ -1,0 +1,16 @@
+[package]
+name = "spooklink-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "spooklink_ffi"
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+spooklink-protocol = { path = "../spooklink-protocol" }
+thiserror.workspace = true
+uniffi.workspace = true

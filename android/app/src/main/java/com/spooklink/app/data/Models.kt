@@ -1,0 +1,103 @@
+package com.spooklink.app.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class EquipmentInfo(
+    val id: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class PendingQuestion(
+    val header: String = "",
+    val question: String = "",
+    val options: List<String> = emptyList(),
+)
+
+@Serializable
+data class PendingAction(
+    val kind: String = "",
+    val tool: String = "",
+    val title: String = "",
+    val questions: List<PendingQuestion> = emptyList(),
+)
+
+@Serializable
+data class SessionView(
+    val sessionId: String,
+    val project: String = "",
+    val windowId: String? = null,
+    val status: String = "unknown",
+    val tool: String? = null,
+    val startedAt: String = "",
+    val lastActivityAt: String = "",
+    val pendingAction: PendingAction? = null,
+)
+
+@Serializable
+data class SnapshotMessage(
+    val protocol: Int = 1,
+    val equipment: EquipmentInfo = EquipmentInfo(),
+    val sessions: List<SessionView> = emptyList(),
+)
+
+@Serializable
+data class SessionUpdatedMessage(
+    val session: SessionView,
+)
+
+@Serializable
+data class SessionRemovedMessage(
+    val sessionId: String = "",
+)
+
+@Serializable
+data class ErrorMessage(
+    val code: String = "",
+    val message: String = "",
+)
+
+@Serializable
+data class ClientAuth(
+    val type: String = "auth",
+    val token: String,
+    val deviceId: String,
+)
+
+sealed interface DaemonIncoming {
+    data class Snapshot(val value: SnapshotMessage) : DaemonIncoming
+    data class SessionUpdated(val value: SessionView) : DaemonIncoming
+    data class SessionRemoved(val sessionId: String) : DaemonIncoming
+    data class AuthError(val code: String, val message: String) : DaemonIncoming
+    data object Pong : DaemonIncoming
+    data object Unknown : DaemonIncoming
+}
+
+enum class SessionStatus(val wire: String, val label: String) {
+    Working("working", "Trabajando"),
+    NeedsInput("needs_input", "Espera respuesta"),
+    Done("done", "Terminado"),
+    Error("error", "Error"),
+    Unknown("unknown", "Sin datos");
+
+    companion object {
+        fun fromWire(value: String): SessionStatus =
+            entries.firstOrNull { it.wire == value } ?: Unknown
+    }
+}
+
+interface DaemonListener {
+    fun onConnected(equipment: EquipmentInfo)
+    fun onSessions(sessions: List<SessionView>)
+    fun onSessionUpdated(session: SessionView)
+    fun onSessionRemoved(sessionId: String)
+    fun onAlert(alert: AlertEvent)
+    fun onDisconnected(reason: String?)
+}
+
+data class AlertEvent(
+    val kind: String,
+    val title: String,
+    val body: String,
+)

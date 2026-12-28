@@ -1,0 +1,127 @@
+# Protocolo de SpookLink (v1)
+
+Estado: borrador inicial de la Fase 0.
+
+## 1. QR de emparejamiento
+
+Formato URI:
+
+```text
+spooklink://pair?v=1&pc=<uuid>&host=<host1,host2>&port=<puerto>&fp=<sha256-hex>&code=<token-efimero>&exp=<epoch>
+```
+
+Campos:
+
+| Campo | Descripción |
+|---|---|
+| `v` | Versión del protocolo. |
+| `pc` | Identidad estable del equipo (UUID). |
+| `host` | Una o varias direcciones alcanzables separadas por coma. La primera es la preferida. |
+| `port` | Puerto TLS del daemon. |
+| `fp` | Huella SHA-256 del certificado TLS (hex). |
+| `code` | Código efímero de un solo uso para el emparejamiento. |
+| `exp` | Caducidad del código en segundos epoch. |
+
+El QR se regenera cuando el usuario lo pide. La identidad `pc` y el certificado
+son estables; el `code` y `exp` cambian.
+
+## 2. Emparejamiento
+
+1. La app escanea el QR y valida `v`, `exp` y el formato.
+2. La app abre TLS hacia `host:port` y comprueba que la huella del certificado
+   coincide con `fp`.
+3. La app envía `POST /v1/pair/claim` con `pc`, `code` y datos del dispositivo.
+4. El daemon valida el código (un solo uso y vigente), registra el dispositivo
+   y devuelve un token aleatorio.
+5. La app guarda el token en Keystore. El daemon guarda solo su hash.
+
+## 3. WebSocket
+
+Endpoint: `wss://<host>:<port>/v1/ws`
+
+Primer mensaje del cliente:
+
+```json
+{
+  "type": "auth",
+  "token": "<token-dispositivo>",
+  "deviceId": "<uuid>"
+}
+```
+
+Respuesta del daemon:
+
+```json
+{
+  "type": "snapshot",
+  "protocol": 1,
+  "equipment": {
+    "id": "<uuid>",
+    "name": "<nombre>"
+  },
+  "sessions": []
+}
+```
+
+Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
+
+### Mensajes del cliente
+
+| Tipo | Uso |
+|---|---|
+| `auth` | Autenticación inicial. |
+| `session.focus` | Pedir a VS Code que enfoque la ventana/chat de una sesión. |
+| `session.pin` | Fijar/seguir una sesión en el dispositivo. |
+| `ping` | Latido. |
+
+### Mensajes del daemon
+
+| Tipo | Uso |
+|---|---|
+| `snapshot` | Estado completo inicial o tras reconexión. |
+| `session.updated` | Cambio de estado, herramienta o pregunta pendiente. |
+| `session.removed` | Sesión cerrada o ventana desconectada. |
+| `pong` | Respuesta a `ping`. |
+| `error` | Error de protocolo o autenticación. |
+
+## 4. Modelo de sesión
+
+```json
+{
+  "sessionId": "abc",
+  "project": "mi-proyecto",
+  "windowId": "ventana-1",
+  "status": "needs_input",
+  "tool": "vscode_askQuestions",
+  "startedAt": "2026-12-28T21:17:11.891Z",
+  "lastActivityAt": "2026-12-28T21:17:11.891Z",
+  "pendingAction": {
+    "kind": "question",
+    "tool": "vscode_askQuestions",
+    "title": "Alcance modulo Sistema",
+    "questions": [
+      {
+        "header": "Alcance modulo Sistema",
+        "question": "Con que pestanas arrancamos?",
+        "options": ["Viajes + Posiciones + Sondeo"]
+      }
+    ]
+  }
+}
+```
+
+Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
+
+## 5. HTTP local
+
+| Método | Ruta | Uso |
+|---|---|---|
+| `GET` | `/health` | Salud del daemon (sin datos sensibles). |
+| `POST` | `/v1/pair/claim` | Canjear el código efímero del QR. |
+| `POST` | `/v1/hooks/event` | Eventos normalizados de `spooklink-hook`. |
+| `POST` | `/v1/windows/register` | Registro de una ventana de VS Code. |
+| `POST` | `/v1/windows/heartbeat` | Latido de ventana. |
+| `POST` | `/v1/windows/unregister` | Cierre de ventana. |
+
+Las rutas `/v1/*` requieren token local para la extensión o token de
+dispositivo para la app, según corresponda.

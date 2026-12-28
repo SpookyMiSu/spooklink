@@ -1,0 +1,222 @@
+package com.spooklink.app.data
+
+import com.spooklink.app.network.pinnedClient
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+
+enum class ConnectionStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+object SpookLinkRepository {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val _connection = MutableStateFlow(ConnectionStatus.Disconnected)
+    val connection: StateFlow<ConnectionStatus> = _connection
+
+    private val _equipment = MutableStateFlow<EquipmentInfo?>(null)
+    val equipment: StateFlow<EquipmentInfo?> = _equipment
+
+    private val _sessions = MutableStateFlow<List<SessionView>>(emptyList())
+    val sessions: StateFlow<List<SessionView>> = _sessions
+
+    private val alertHandlers = mutableListOf<(AlertEvent) -> Unit>()
+
+    fun addAlertHandler(handler: (AlertEvent) -> Unit) {
+        alertHandlers += handler
+    }
+
+    fun removeAlertHandler(handler: (AlertEvent) -> Unit) {
+        alertHandlers -= handler
+    }
+
+    fun reset() {
+        _connection.value = ConnectionStatus.Disconnected
+        _equipment.value = null
+        _sessions.value = emptyList()
+    }
+
+    suspend fun runConnection(paired: PairedDevice) {
+        var backoff = 1_000L
+        while (currentCoroutineContext().isActive) {
+            _connection.value = ConnectionStatus.Connecting
+            val previousStatus = mutableMapOf<String, String>()
+            val reached = connectOnce(paired, previousStatus)
+            _connection.value = ConnectionStatus.Disconnected
+            if (reached) {
+                backoff = 1_000L
+            }
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(15_000L)
+        }
+    }
+
+    private suspend fun connectOnce(
+        paired: PairedDevice,
+        previousStatus: MutableMap<String, String>,
+    ): Boolean = suspendCancellableCoroutine { continuation ->
+        val finished = AtomicBoolean(false)
+        val firstSnapshot = AtomicBoolean(true)
+        var reachedConnected = false
+        val client = pinnedClient(paired.fingerprint)
+        val request = Request.Builder().url("wss://${paired.host}:${paired.port}/v1/ws").build()
+
+        fun finish() {
+            if (finished.compareAndSet(false, true) && continuation.isActive) {
+                continuation.resume(reachedConnected)
+            }
+        }
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val auth = json.encodeToString(
+                    ClientAuth.serializer(),
+                    ClientAuth(token = paired.token, deviceId = paired.deviceId),
+                )
+                webSocket.send(auth)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val initial = firstSnapshot.getAndSet(false)
+                val connectedNow = handleMessage(text, initial, previousStatus)
+                if (connectedNow) {
+                    reachedConnected = true
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                finish()
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                finish()
+            }
+        }
+
+        val socket = client.newWebSocket(request, listener)
+        continuation.invokeOnCancellation {
+            socket.cancel()
+        }
+    }
+
+    private fun handleMessage(
+        text: String,
+        firstSnapshot: Boolean,
+        previousStatus: MutableMap<String, String>,
+    ): Boolean {
+        val incoming = parseMessage(text)
+        when (incoming) {
+            is DaemonIncoming.Snapshot -> {
+                _equipment.value = incoming.value.equipment
+                _sessions.value = incoming.value.sessions
+                _connection.value = ConnectionStatus.Connected
+                incoming.value.sessions.forEach { session ->
+                    val old = previousStatus[session.sessionId]
+                    if (!firstSnapshot && old != session.status) {
+                        notifyIfNeeded(session)
+                    }
+                    previousStatus[session.sessionId] = session.status
+                }
+                return true
+            }
+            is DaemonIncoming.SessionUpdated -> {
+                val session = incoming.value
+                val current = _sessions.value.toMutableList()
+                val index = current.indexOfFirst { it.sessionId == session.sessionId }
+                if (index >= 0) {
+                    current[index] = session
+                } else {
+                    current.add(0, session)
+                }
+                _sessions.value = current
+                val old = previousStatus[session.sessionId]
+                if (old != null && old != session.status) {
+                    notifyIfNeeded(session)
+                }
+                previousStatus[session.sessionId] = session.status
+                return false
+            }
+            is DaemonIncoming.SessionRemoved -> {
+                _sessions.value = _sessions.value.filterNot { it.sessionId == incoming.sessionId }
+                previousStatus.remove(incoming.sessionId)
+                return false
+            }
+            is DaemonIncoming.AuthError -> {
+                _connection.value = ConnectionStatus.Disconnected
+                return false
+            }
+            DaemonIncoming.Pong, DaemonIncoming.Unknown -> return false
+        }
+    }
+
+    private fun notifyIfNeeded(session: SessionView) {
+        val project = session.project.ifEmpty { "Sesion" }
+        val alert = when (session.status) {
+            "needs_input" -> {
+                val pending = session.pendingAction
+                val body = pending?.questions?.firstOrNull()?.question?.takeIf { it.isNotBlank() }
+                    ?: pending?.title?.takeIf { it.isNotBlank() }
+                    ?: "Copilot espera tu respuesta."
+                AlertEvent(
+                    kind = "needs_input",
+                    title = "$project espera tu respuesta",
+                    body = body,
+                )
+            }
+            "done" -> AlertEvent(
+                kind = "done",
+                title = "$project termino",
+                body = "El turno de Copilot termino.",
+            )
+            "error" -> AlertEvent(
+                kind = "error",
+                title = "Error en $project",
+                body = "Copilot reporto un error no recuperable.",
+            )
+            else -> return
+        }
+        alertHandlers.toList().forEach { handler -> handler(alert) }
+    }
+
+    private fun parseMessage(text: String): DaemonIncoming {
+        val root = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: return DaemonIncoming.Unknown
+        val type = root["type"]?.jsonPrimitive?.contentOrNull ?: return DaemonIncoming.Unknown
+        return runCatching {
+            when (type) {
+                "snapshot" -> DaemonIncoming.Snapshot(
+                    json.decodeFromJsonElement(SnapshotMessage.serializer(), root),
+                )
+                "session_updated" -> DaemonIncoming.SessionUpdated(
+                    json.decodeFromJsonElement(SessionUpdatedMessage.serializer(), root).session,
+                )
+                "session_removed" -> DaemonIncoming.SessionRemoved(
+                    json.decodeFromJsonElement(SessionRemovedMessage.serializer(), root).sessionId,
+                )
+                "error" -> {
+                    val error = json.decodeFromJsonElement(ErrorMessage.serializer(), root)
+                    DaemonIncoming.AuthError(error.code, error.message)
+                }
+                "pong" -> DaemonIncoming.Pong
+                else -> DaemonIncoming.Unknown
+            }
+        }.getOrDefault(DaemonIncoming.Unknown)
+    }
+}

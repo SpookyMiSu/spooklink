@@ -1,0 +1,70 @@
+{
+  "name": "spooklink",
+  "displayName": "SpookLink",
+  "description": "Conecta VS Code con tu telefono Android en local para seguir sesiones de Copilot y abrir webs locales.",
+  "version": "0.1.0",
+  "publisher": "spooklink",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "spooklink.showQr",
+        "title": "SpookLink: Mostrar QR de emparejamiento"
+      },
+      {
+        "command": "spooklink.showStatus",
+        "title": "SpookLink: Mostrar estado del motor"
+      },
+      {
+        "command": "spooklink.openWeb9040",
+        "title": "SpookLink: Abrir 9040 en el movil"
+      },
+      {
+        "command": "spooklink.stopDaemon",
+        "title": "SpookLink: Detener motor local"
+      }
+    ],
+    "configuration": {
+      "title": "SpookLink",
+      "properties": {
+        "spooklink.daemonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Ruta al binario spooklinkd. Si se deja vacio se busca junto a la extension o en target/debug."
+        },
+        "spooklink.adbPath": {
+          "type": "string",
+          "default": "",
+          "description": "Ruta al binario adb. Si se deja vacio se usa el del PATH."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/vscode": "^1.100.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}

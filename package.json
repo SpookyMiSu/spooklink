@@ -1,0 +1,17 @@
+{
+  "name": "spooklink-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "packageManager": "pnpm@12.6.0",
+  "scripts": {
+    "build": "cargo build --workspace && pnpm --dir extension run build",
+    "typecheck": "cargo check --workspace && pnpm --dir extension run typecheck",
+    "test": "cargo test --workspace",
+    "package": "pnpm --dir extension run package",
+    "android:bindings": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/generate-bindings.ps1",
+    "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1",
+    "android:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-apk.ps1",
+    "android:test": "cd android && gradlew.bat :app:testDebugUnitTest"
+  }
+}

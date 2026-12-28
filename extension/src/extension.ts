@@ -1,0 +1,250 @@
+import * as cp from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import * as vscode from "vscode";
+import QRCode from "qrcode";
+import { ensureDaemon, getHealth, stopDaemonByRuntime } from "./daemon";
+import { readRuntime, requestLocal } from "./runtime";
+
+const execFile = promisify(cp.execFile);
+
+interface PairingStartResponse {
+  uri: string;
+  hosts: string[];
+  port: number;
+  fingerprint: string;
+  expiresAt: number;
+}
+
+const instanceId = randomUUID();
+
+export function activate(context: vscode.ExtensionContext): void {
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  statusBar.text = "$(plug) SpookLink";
+  statusBar.tooltip = "Mostrar estado del motor SpookLink";
+  statusBar.command = "spooklink.showStatus";
+  statusBar.show();
+  context.subscriptions.push(statusBar);
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("spooklink.showQr", () => showQr(context)),
+    vscode.commands.registerCommand("spooklink.showStatus", () => showStatus()),
+    vscode.commands.registerCommand("spooklink.openWeb9040", () => openWeb9040()),
+    vscode.commands.registerCommand("spooklink.stopDaemon", () => stopDaemon()),
+  );
+
+  void registerWindowIfRunning();
+  const timer = setInterval(() => {
+    void sendHeartbeatIfRunning();
+  }, 30_000);
+  context.subscriptions.push({ dispose: () => clearInterval(timer) });
+}
+
+export async function deactivate(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    return;
+  }
+  try {
+    await requestLocal(
+      "POST",
+      "/v1/windows/unregister",
+      windowRegistration(),
+      runtime.localToken,
+    );
+  } catch {
+    // La ventana puede cerrarse sin motor disponible.
+  }
+}
+
+async function showQr(context: vscode.ExtensionContext): Promise<void> {
+  const confirmation = await vscode.window.showWarningMessage(
+    "Activar el modo LAN expone el motor de SpookLink en la red local con TLS y token de emparejamiento. Continuar?",
+    { modal: true },
+    "Continuar",
+  );
+  if (confirmation !== "Continuar") {
+    return;
+  }
+
+  try {
+    const runtime = await ensureDaemon(context.extensionPath, { lan: true });
+    const pairing = await requestLocal<PairingStartResponse>(
+      "POST",
+      "/v1/pairing/start",
+      {},
+      runtime.localToken,
+    );
+    const svg = await QRCode.toString(pairing.uri, {
+      type: "svg",
+      margin: 1,
+      width: 360,
+    });
+
+    const panel = vscode.window.createWebviewPanel(
+      "spooklinkPairing",
+      "SpookLink - Emparejar telefono",
+      vscode.ViewColumn.Active,
+      { enableScripts: false },
+    );
+    const expires = new Date(pairing.expiresAt * 1000).toLocaleTimeString();
+    panel.webview.html = pairingHtml(pairing, svg, expires);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: ${message}`);
+  }
+}
+
+async function showStatus(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    void vscode.window.showInformationMessage("SpookLink: motor detenido.");
+    return;
+  }
+  const health = await getHealth();
+  if (!health) {
+    void vscode.window.showWarningMessage(
+      "SpookLink: archivo de ejecucion presente, pero el motor no responde.",
+    );
+    return;
+  }
+  void vscode.window.showInformationMessage(
+    `SpookLink: equipo ${health.equipmentId.slice(0, 8)}, protocolo v${health.protocol}, local ${health.localPort}, LAN ${health.lan ? `activo (${health.lanPort})` : "desactivado"}.`,
+  );
+}
+
+async function openWeb9040(): Promise<void> {
+  const adb = adbBinary();
+  try {
+    await execFile(adb, ["reverse", "tcp:9040", "tcp:9040"]);
+    await execFile(adb, [
+      "shell",
+      "am",
+      "start",
+      "-a",
+      "android.intent.action.VIEW",
+      "-d",
+      "http://127.0.0.1:9040",
+    ]);
+    void vscode.window.showInformationMessage(
+      "SpookLink: 9040 publicado con adb reverse. Si el telefono bloquea el navegador, desbloquearlo o usar la app de SpookLink.",
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudo abrir 9040: ${message}`);
+  }
+}
+
+async function stopDaemon(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    void vscode.window.showInformationMessage("SpookLink: el motor ya esta detenido.");
+    return;
+  }
+  stopDaemonByRuntime(runtime);
+  void vscode.window.showInformationMessage("SpookLink: motor detenido.");
+}
+
+async function registerWindowIfRunning(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    return;
+  }
+  try {
+    const health = await getHealth();
+    if (!health) {
+      return;
+    }
+    await requestLocal(
+      "POST",
+      "/v1/windows/register",
+      windowRegistration(),
+      runtime.localToken,
+    );
+  } catch {
+    // El motor puede no estar listo al abrir la ventana.
+  }
+}
+
+async function sendHeartbeatIfRunning(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    return;
+  }
+  try {
+    await requestLocal(
+      "POST",
+      "/v1/windows/heartbeat",
+      windowRegistration(),
+      runtime.localToken,
+    );
+  } catch {
+    // Latido optimista; no molesta al usuario.
+  }
+}
+
+function windowRegistration(): {
+  windowId: string;
+  workspaceName: string;
+  workspaces: string[];
+  pid: number;
+} {
+  const workspaces = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+  const workspaceName =
+    vscode.workspace.workspaceFolders?.[0]?.name ?? vscode.workspace.name ?? "Sin proyecto";
+  return {
+    windowId: instanceId,
+    workspaceName,
+    workspaces,
+    pid: process.pid,
+  };
+}
+
+function adbBinary(): string {
+  const configured = vscode.workspace.getConfiguration("spooklink").get<string>("adbPath", "").trim();
+  return configured.length > 0 ? configured : "adb";
+}
+
+function pairingHtml(pairing: PairingStartResponse, svg: string, expires: string): string {
+  const hosts = pairing.hosts.join(", ");
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+<title>SpookLink</title>
+<style>
+  body { font-family: system-ui, sans-serif; padding: 24px; color: var(--vscode-foreground); }
+  .card { max-width: 520px; margin: 0 auto; border: 1px solid var(--vscode-panel-border); border-radius: 12px; padding: 24px; background: var(--vscode-editor-background); }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { line-height: 1.5; margin: 8px 0; }
+  .qr { display: flex; justify-content: center; padding: 16px; background: #ffffff; border-radius: 10px; margin: 16px 0; }
+  code { word-break: break-all; font-size: 12px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
+  dt { color: var(--vscode-descriptionForeground); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Emparejar telefono</h1>
+    <p>Escanea este codigo desde la app de SpookLink. El codigo es de un solo uso y vence a las ${expires}.</p>
+    <div class="qr">${svg}</div>
+    <dl>
+      <dt>Equipo</dt><dd><code>${escapeHtml(pairing.uri.split("pc=")[1]?.split("&")[0] ?? "")}</code></dd>
+      <dt>Hosts</dt><dd><code>${escapeHtml(hosts)}</code></dd>
+      <dt>Puerto</dt><dd><code>${pairing.port}</code></dd>
+      <dt>Huella TLS</dt><dd><code>${escapeHtml(pairing.fingerprint)}</code></dd>
+    </dl>
+    <p><code>${escapeHtml(pairing.uri)}</code></p>
+  </div>
+</body>
+</html>`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}

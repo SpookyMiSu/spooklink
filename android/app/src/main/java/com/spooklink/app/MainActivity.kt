@@ -1,0 +1,95 @@
+package com.spooklink.app
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.spooklink.app.data.PairingStore
+import com.spooklink.app.data.SpookLinkRepository
+import com.spooklink.app.service.SpookLinkService
+import com.spooklink.app.ui.PairingScreen
+import com.spooklink.app.ui.SessionsScreen
+import com.spooklink.app.ui.SpookLinkTheme
+
+class MainActivity : ComponentActivity() {
+    private val pendingUri = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIntent(intent)
+
+        setContent {
+            SpookLinkTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    val context = LocalContext.current
+                    val store = remember { PairingStore(context) }
+                    var paired by remember { mutableStateOf(store.load()) }
+                    val uri by pendingUri
+
+                    val notificationPermission = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission(),
+                    ) { }
+
+                    if (paired == null) {
+                        PairingScreen(
+                            pendingUri = uri,
+                            onUriConsumed = { pendingUri.value = null },
+                            onPaired = { device ->
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                paired = device
+                                SpookLinkService.start(context)
+                            },
+                        )
+                    } else {
+                        val device = paired
+                        if (device != null) {
+                            LaunchedEffect(device) {
+                                SpookLinkService.start(context)
+                            }
+                            SessionsScreen(
+                                paired = device,
+                                onDisconnect = {
+                                    SpookLinkService.stop(context)
+                                    store.clear()
+                                    SpookLinkRepository.reset()
+                                    paired = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val data = intent?.data?.toString()
+        if (data != null && data.startsWith("spooklink://pair")) {
+            pendingUri.value = data
+        }
+    }
+}
