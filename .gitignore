@@ -29,3 +29,4 @@ android/app/src/main/jniLibs/
 android/local.properties
 android/keystore.properties
 android/productivo.properties
+extension/bin/

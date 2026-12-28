@@ -96,14 +96,24 @@ export function stopDaemonByRuntime(runtime: RuntimeFile): void {
 }
 
 function resolveDaemonBinary(extensionPath: string): string | undefined {
-  const configured = vscodeConfigPath("daemonPath");
-  const name = binaryName();
+  return resolveBinary(extensionPath, "daemonPath", binaryName());
+}
+
+export function resolveHookBinary(extensionPath: string): string | undefined {
+  const name = process.platform === "win32" ? "spooklink-hook.exe" : "spooklink-hook";
+  return resolveBinary(extensionPath, "hookPath", name);
+}
+
+function resolveBinary(extensionPath: string, settingName: string, name: string): string | undefined {
+  const configured = vscodeConfigPath(settingName);
   const candidates = [
     configured,
     path.join(extensionPath, "bin", name),
     path.resolve(extensionPath, "..", "target", "debug", name),
     path.resolve(extensionPath, "..", "target", "release", name),
     path.resolve(extensionPath, "target", "debug", name),
+    path.resolve(__dirname, "..", "..", "target", "debug", name),
+    path.resolve(__dirname, "..", "..", "target", "release", name),
   ].filter((item): item is string => Boolean(item));
 
   for (const candidate of candidates) {

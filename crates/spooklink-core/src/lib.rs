@@ -178,6 +178,10 @@ fn project_from_cwd(cwd: Option<&str>) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    let normalized = trimmed.replace('\\', "/").to_lowercase();
+    if normalized.contains("/.copilot/chats/") || normalized.contains("/.copilot/chats") {
+        return "Chat CLI".to_string();
+    }
     trimmed
         .split(['/', '\\'])
         .filter(|part| !part.is_empty())
@@ -255,6 +259,16 @@ mod tests {
         recoverable.recoverable = Some(true);
         let recovered = tracker.apply_hook_event(&recoverable);
         assert_eq!(recovered.status, SessionStatus::Working);
+    }
+
+    #[test]
+    fn cli_chat_cwd_uses_readable_project_name() {
+        let mut cli_event = event(HookEventKind::UserPromptSubmitted);
+        cli_event.cwd = Some("c:\\Users\\demo\\.copilot\\chats\\abc-123".to_string());
+
+        let mut tracker = SessionTracker::new();
+        let view = tracker.apply_hook_event(&cli_event);
+        assert_eq!(view.project, "Chat CLI");
     }
 
     #[test]

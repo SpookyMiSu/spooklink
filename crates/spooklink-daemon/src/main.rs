@@ -233,6 +233,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/pair/claim", post(pair_claim))
         .route("/v1/hooks/event", post(hook_event))
         .route("/v1/sessions", get(sessions))
+        .route("/v1/windows", get(windows))
         .route("/v1/windows/register", post(window_register))
         .route("/v1/windows/heartbeat", post(window_heartbeat))
         .route("/v1/windows/unregister", post(window_unregister))
@@ -397,6 +398,14 @@ async fn sessions(
     Ok(Json(state.tracker.lock().await.snapshot()))
 }
 
+async fn windows(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<WindowRegistration>>, ApiError> {
+    require_local(&state, &headers)?;
+    Ok(Json(state.windows.lock().await.clone()))
+}
+
 async fn window_register(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -405,6 +414,7 @@ async fn window_register(
     require_local(&state, &headers)?;
     let mut windows = state.windows.lock().await;
     windows.retain(|item| item.window_id != registration.window_id);
+    info!("ventana registrada: {} ({})", registration.window_id, registration.workspace_name);
     windows.push(registration);
     Ok(Json(OkResponse { ok: true }))
 }
@@ -481,6 +491,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             .any(|item| item.device_id == device_id && constant_time_eq(&item.token_hash, &hash))
     };
     if !authorized {
+        info!("WebSocket rechazado para dispositivo {}", device_id);
         let _ = send_message(
             &mut sender,
             &DaemonMessage::Error {
@@ -492,6 +503,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
+    info!("dispositivo conectado: {}", device_id);
     let mut rx = state.tx.subscribe();
     let sessions = state.tracker.lock().await.snapshot();
     if send_message(

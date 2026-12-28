@@ -47,14 +47,17 @@ class MainActivity : ComponentActivity() {
                         ActivityResultContracts.RequestPermission(),
                     ) { }
 
-                    if (paired == null) {
+                    if (paired == null || !uri.isNullOrBlank()) {
                         PairingScreen(
                             pendingUri = uri,
-                            onUriConsumed = { pendingUri.value = null },
+                            onUriConsumed = { },
                             onPaired = { device ->
                                 if (Build.VERSION.SDK_INT >= 33) {
                                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
+                                pendingUri.value = null
+                                SpookLinkService.stop(context)
+                                SpookLinkRepository.reset()
                                 paired = device
                                 SpookLinkService.start(context)
                             },

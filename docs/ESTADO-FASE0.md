@@ -55,6 +55,23 @@
   - foreground service activo;
   - tema oscuro y barra de estado correctos.
 
+## Validación real con Copilot (2026-12-28)
+
+- Extensión instalada en VS Code 1.151.1 (`spooklink.spooklink@0.1.0`).
+- El motor arranca automáticamente en loopback al abrir VS Code (`autostart`) y
+  registra cada ventana/workspace; con varias ventanas abiertas, el daemon
+  expone todas en `/v1/windows`.
+- Hooks de SpookLink en `~/.copilot/hooks/spooklink-dev.json` con
+  `--event <nombre>` por evento; no reemplazan los hooks existentes.
+- Se invocó una sesión real de Copilot con `code chat` y la app Android mostró:
+  - `Chat CLI` en estado `done` tras el fin de turno;
+  - `reblish_front_v2` en estado `working` con la herramienta
+    `run_in_terminal` en curso;
+  - notificación de fin de turno emitida («Chat CLI termino»).
+- Corregido que el payload real de `preToolUse` trae `toolCalls[]` en lugar de
+  `tool_name`, y que el hook `notification` de permiso trae
+  `notificationType: permission_prompt`.
+
 ## Limitaciones actuales y siguiente paso
 
 - El puerto LAN `17891` no fue alcanzable desde el teléfono en la prueba

@@ -1,9 +1,17 @@
 import * as cp from "node:child_process";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
 import QRCode from "qrcode";
-import { ensureDaemon, getHealth, stopDaemonByRuntime } from "./daemon";
+import {
+  ensureDaemon,
+  getHealth,
+  resolveHookBinary,
+  stopDaemonByRuntime,
+} from "./daemon";
 import { readRuntime, requestLocal } from "./runtime";
 
 const execFile = promisify(cp.execFile);
@@ -31,13 +39,71 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.showStatus", () => showStatus()),
     vscode.commands.registerCommand("spooklink.openWeb9040", () => openWeb9040()),
     vscode.commands.registerCommand("spooklink.stopDaemon", () => stopDaemon()),
+    vscode.commands.registerCommand("spooklink.installHooks", () => installHooks(context)),
   );
 
-  void registerWindowIfRunning();
+  void activateEngine(context);
   const timer = setInterval(() => {
     void sendHeartbeatIfRunning();
-  }, 30_000);
+  }, 15_000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
+}
+
+async function activateEngine(context: vscode.ExtensionContext): Promise<void> {
+  const autostart = vscode.workspace.getConfiguration("spooklink").get<boolean>("autostart", true);
+  if (autostart) {
+    try {
+      await ensureDaemon(context.extensionPath, { lan: false });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`SpookLink: no se pudo arrancar el motor: ${message}`);
+    }
+  }
+  await registerWindowIfRunning();
+}
+
+async function installHooks(context: vscode.ExtensionContext): Promise<void> {
+  const hookBinary = resolveHookBinary(context.extensionPath);
+  if (!hookBinary) {
+    void vscode.window.showErrorMessage(
+      'SpookLink: no se encontro "spooklink-hook". Compila con "cargo build --workspace" o configura spooklink.hookPath.',
+    );
+    return;
+  }
+
+  const hooksDir = path.join(os.homedir(), ".copilot", "hooks");
+  const hookFile = path.join(hooksDir, "spooklink-dev.json");
+  const executable = hookBinary.includes(" ") ? `"${hookBinary}"` : hookBinary;
+  const hookEntry = (eventName: string) => [
+    {
+      type: "command",
+      command: `${executable} --event ${eventName}`,
+      timeoutSec: 10,
+    },
+  ];
+  const config = {
+    version: 1,
+    hooks: {
+      sessionStart: hookEntry("sessionStart"),
+      userPromptSubmitted: hookEntry("userPromptSubmitted"),
+      preToolUse: hookEntry("preToolUse"),
+      postToolUse: hookEntry("postToolUse"),
+      agentStop: hookEntry("agentStop"),
+      errorOccurred: hookEntry("errorOccurred"),
+      notification: hookEntry("notification"),
+    },
+  };
+
+  try {
+    fs.mkdirSync(hooksDir, { recursive: true });
+    fs.writeFileSync(hookFile, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+    void vscode.window.showInformationMessage(
+      `SpookLink: hooks configurados en ${hookFile}. Las sesiones nuevas de Copilot enviaran eventos al motor.`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudieron escribir los hooks: ${message}`);
+  }
 }
 
 export async function deactivate(): Promise<void> {

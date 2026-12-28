@@ -102,7 +102,7 @@ fun PairingScreen(
 
     LaunchedEffect(pendingUri) {
         if (!pendingUri.isNullOrBlank()) {
-            onUriConsumed()
+            manualUri = pendingUri
             launchPair(pendingUri)
         }
     }

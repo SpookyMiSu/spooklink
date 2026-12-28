@@ -13,5 +13,11 @@ Comandos:
 - `SpookLink: Mostrar estado del motor`
 - `SpookLink: Abrir 9040 en el movil`
 - `SpookLink: Detener motor local`
+- `SpookLink: Configurar hooks de Copilot`
+
+Al abrir VS Code la extensión arranca `spooklinkd` en loopback (si existe el
+binario) y registra la ventana. El comando de hooks escribe
+`~/.copilot/hooks/spooklink-dev.json` con el bridge `spooklink-hook --event ...`
+sin tocar los hooks existentes del usuario.
 
 La extensión no contiene lógica de negocio: el motor vive en `crates/spooklink-daemon`.

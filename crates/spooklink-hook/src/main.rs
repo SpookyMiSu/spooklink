@@ -3,7 +3,7 @@ use std::{
     net::{SocketAddr, TcpStream},
     path::PathBuf,
     process::ExitCode,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -22,14 +22,10 @@ fn main() -> ExitCode {
 }
 
 fn forward() -> Option<()> {
-    let mut input = String::new();
-    std::io::stdin().read_to_string(&mut input).ok()?;
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    let event = HookEvent::from_value(&value);
+    let input = read_stdin_json()?;
+    let value: serde_json::Value = input;
+    let event_name = event_arg();
+    let event = HookEvent::from_value_with_event(&value, event_name.as_deref());
     let body = serde_json::to_string(&event).ok()?;
 
     let runtime = read_runtime()?;
@@ -50,6 +46,51 @@ fn forward() -> Option<()> {
     let mut response = [0u8; 512];
     let _ = stream.read(&mut response);
     Some(())
+}
+
+fn read_stdin_json() -> Option<serde_json::Value> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut stdin = std::io::stdin();
+
+    loop {
+        if let Ok(text) = std::str::from_utf8(&buffer) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    return Some(value);
+                }
+            }
+        }
+        if Instant::now() >= deadline || buffer.len() > 4 * 1024 * 1024 {
+            break;
+        }
+        match stdin.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(_) => break,
+        }
+    }
+
+    let text = std::str::from_utf8(&buffer).ok()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+fn event_arg() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--event" {
+            return args.next();
+        }
+        if let Some(value) = arg.strip_prefix("--event=") {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 fn read_runtime() -> Option<RuntimeFile> {

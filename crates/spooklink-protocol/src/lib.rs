@@ -130,22 +130,25 @@ pub struct HookEvent {
 
 impl HookEvent {
     pub fn from_value(value: &serde_json::Value) -> Self {
-        let event_name = first_string(value, &["hook_event_name", "hookEventName", "event", "type"])
+        Self::from_value_with_event(value, None)
+    }
+
+    pub fn from_value_with_event(value: &serde_json::Value, explicit_event: Option<&str>) -> Self {
+        let event_name = explicit_event
+            .map(ToString::to_string)
+            .or_else(|| first_string(value, &["hook_event_name", "hookEventName", "event", "type"]))
             .unwrap_or_default();
-        let event = match normalize_name(&event_name).as_str() {
-            "sessionstart" | "session_start" => HookEventKind::SessionStart,
-            "userpromptsubmitted" | "user_prompt_submitted" => HookEventKind::UserPromptSubmitted,
-            "pretooluse" | "pre_tool_use" => HookEventKind::PreToolUse,
-            "posttooluse" | "post_tool_use" => HookEventKind::PostToolUse,
-            "agentstop" | "agent_stop" => HookEventKind::AgentStop,
-            "erroroccurred" | "error_occurred" => HookEventKind::ErrorOccurred,
-            "notification" => HookEventKind::Notification,
-            _ => HookEventKind::Unknown,
-        };
+        let event = event_kind_from_name(&event_name);
 
         let session_id = first_string(value, &["sessionId", "session_id", "sessionID"]);
         let cwd = first_string(value, &["cwd", "workingDirectory", "workspaceFolder"]);
-        let tool_name = first_string(value, &["tool_name", "toolName", "tool"]);
+        let tool_name = first_string(value, &["tool_name", "toolName", "tool"]).or_else(|| {
+            value
+                .get("toolCalls")
+                .and_then(|calls| calls.as_array())
+                .and_then(|calls| calls.first())
+                .and_then(|call| first_string(call, &["name", "toolName", "tool_name"]))
+        });
         let message = first_string(value, &["message", "errorMessage"]).map(|text| truncate(&text, 500));
         let title = first_non_empty(&[
             first_string(value, &["title"]),
@@ -183,6 +186,19 @@ impl HookEvent {
     }
 }
 
+pub fn event_kind_from_name(name: &str) -> HookEventKind {
+    match normalize_name(name).as_str() {
+        "sessionstart" | "session_start" => HookEventKind::SessionStart,
+        "userpromptsubmitted" | "user_prompt_submitted" => HookEventKind::UserPromptSubmitted,
+        "pretooluse" | "pre_tool_use" => HookEventKind::PreToolUse,
+        "posttooluse" | "post_tool_use" => HookEventKind::PostToolUse,
+        "agentstop" | "agent_stop" => HookEventKind::AgentStop,
+        "erroroccurred" | "error_occurred" => HookEventKind::ErrorOccurred,
+        "notification" => HookEventKind::Notification,
+        _ => HookEventKind::Unknown,
+    }
+}
+
 pub fn is_question_tool(tool: &str) -> bool {
     let lower = tool.to_lowercase();
     lower.contains("ask_questions")
@@ -194,6 +210,9 @@ pub fn is_question_tool(tool: &str) -> bool {
 
 pub fn extract_questions(value: &serde_json::Value) -> Vec<PendingQuestion> {
     let candidates = [
+        value.pointer("/toolCalls/0/args/questions"),
+        value.pointer("/toolCalls/0/args"),
+        value.pointer("/toolCalls/0/arguments/questions"),
         value.pointer("/tool_input/questions"),
         value.pointer("/toolInput/questions"),
         value.pointer("/toolArgs/questions"),
@@ -434,5 +453,31 @@ mod tests {
         assert!(event.is_question_event());
         assert_eq!(event.questions.len(), 1);
         assert_eq!(event.questions[0].options, vec!["Viajes", "Posiciones"]);
+    }
+
+    #[test]
+    fn reads_tool_calls_array_from_copilot_runtime() {
+        let payload = serde_json::json!({
+            "sessionId": "s2",
+            "cwd": "c:\\Users\\demo\\.copilot\\chats\\abc",
+            "toolCalls": [
+                {
+                    "id": "call-1",
+                    "name": "vscode_askQuestions",
+                    "args": {
+                        "questions": [
+                            { "header": "H", "question": "Q?", "options": ["A"] }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let event = HookEvent::from_value_with_event(&payload, Some("preToolUse"));
+        assert_eq!(event.event, HookEventKind::PreToolUse);
+        assert_eq!(event.tool_name.as_deref(), Some("vscode_askQuestions"));
+        assert!(event.is_question_event());
+        assert_eq!(event.questions.len(), 1);
+        assert_eq!(event.questions[0].question, "Q?");
     }
 }
