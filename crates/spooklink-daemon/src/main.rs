@@ -7,19 +7,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod adb;
 mod watcher;
 
 use anyhow::{Context, Result};
 use axum::{
+    body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path as AxumPath, State,
+        Path as AxumPath, Query, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use adb::{AdbDevice, AdbError, InputRequest};
 use axum_server::tls_rustls::RustlsConfig;
 use chrono::Utc;
 use clap::Parser;
@@ -50,6 +53,8 @@ struct Args {
     lan_port: u16,
     #[arg(long, default_value_t = false)]
     lan: bool,
+    #[arg(long, default_value = "adb")]
+    adb: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +136,11 @@ struct FocusPending {
     session_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct ScreencapQuery {
+    serial: Option<String>,
+}
+
 type ApiError = (StatusCode, Json<ErrorResponse>);
 
 struct AppState {
@@ -140,6 +150,7 @@ struct AppState {
     local_port: u16,
     lan_port: u16,
     lan_enabled: bool,
+    adb_path: String,
     tracker: Mutex<SessionTracker>,
     devices: Mutex<Vec<DeviceRecord>>,
     pairing: Mutex<Option<PairingSession>>,
@@ -179,6 +190,7 @@ async fn main() -> Result<()> {
         local_port: args.local_port,
         lan_port: args.lan_port,
         lan_enabled: args.lan,
+        adb_path: args.adb.clone(),
         tracker: Mutex::new(SessionTracker::new()),
         devices: Mutex::new(devices),
         pairing: Mutex::new(None),
@@ -256,6 +268,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sessions", get(sessions))
         .route("/v1/windows", get(windows))
         .route("/v1/windows/{window_id}/focus", get(focus_poll))
+        .route("/v1/adb/devices", get(adb_devices))
+        .route("/v1/adb/screencap", get(adb_screencap))
+        .route("/v1/adb/input", post(adb_input))
         .route("/v1/windows/register", post(window_register))
         .route("/v1/windows/heartbeat", post(window_heartbeat))
         .route("/v1/windows/unregister", post(window_unregister))
@@ -509,6 +524,78 @@ async fn focus_poll(
         }
         let _ = tokio::time::timeout(remaining, state.focus_notify.notified()).await;
     }
+}
+
+fn adb_api_error(adb_error: AdbError) -> ApiError {
+    let status = match adb_error {
+        AdbError::InvalidSerial | AdbError::InvalidCoordinate | AdbError::InvalidDuration
+        | AdbError::MissingCoordinate => StatusCode::BAD_REQUEST,
+        AdbError::NoDevice => StatusCode::NOT_FOUND,
+        AdbError::OutputTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        AdbError::CommandFailed(_) => StatusCode::BAD_GATEWAY,
+    };
+    let message = adb_error.message();
+    (status, Json(ErrorResponse { error: "adb_error".to_string(), message }))
+}
+
+async fn adb_devices(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AdbDevice>>, ApiError> {
+    require_local(&state, &headers)?;
+    adb::list_devices(&state.adb_path)
+        .await
+        .map(Json)
+        .map_err(adb_api_error)
+}
+
+async fn adb_screencap(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ScreencapQuery>,
+) -> Result<Response, ApiError> {
+    require_local(&state, &headers)?;
+    let serial = match query.serial.filter(|item| !item.trim().is_empty()) {
+        Some(serial) => serial,
+        None => {
+            let devices = adb::list_devices(&state.adb_path)
+                .await
+                .map_err(adb_api_error)?;
+            let device = devices
+                .iter()
+                .find(|item| item.state == "device")
+                .ok_or_else(|| adb_api_error(AdbError::NoDevice))?;
+            device.serial.clone()
+        }
+    };
+    let bytes = adb::screencap(&state.adb_path, &serial)
+        .await
+        .map_err(adb_api_error)?;
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn adb_input(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<InputRequest>,
+) -> Result<Json<OkResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    let validated = adb::validate_input(&request).map_err(adb_api_error)?;
+    let devices = adb::list_devices(&state.adb_path)
+        .await
+        .map_err(adb_api_error)?;
+    adb::ensure_device_exists(&devices, &validated.serial).map_err(adb_api_error)?;
+    adb::send_input(&state.adb_path, &validated)
+        .await
+        .map_err(adb_api_error)?;
+    Ok(Json(OkResponse { ok: true }))
 }
 
 async fn windows_snapshot(state: &AppState) -> Vec<WindowRegistration> {

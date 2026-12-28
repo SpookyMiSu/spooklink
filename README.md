@@ -29,6 +29,9 @@ del teléfono desde el mismo entorno.
   watcher de transcripts con fixtures, resolución de sesión a ventana,
   long-poll para enfocar el chat en VS Code, sesiones fijadas/seguidas y
   filtro de notificaciones en la app.
+- **Fase 1b entregada** (ver [docs/ESTADO-FASE1B.md](docs/ESTADO-FASE1B.md)):
+  motor ADB en el daemon, comando `SpookLink: Ver telefono` con capturas a
+  ~1,5 fps, selector de dispositivo, clic, deslizamiento, Inicio y Atrás.
 - Arquitectura aprobada: daemon Rust local por equipo (`spooklinkd`) +
   extensión VS Code fina en TypeScript + app Android nueva con Kotlin/Compose
   y core Rust/UniFFI. Un QR único por equipo para todas las ventanas de VS

@@ -62,6 +62,10 @@ export async function ensureDaemon(
   }
 
   const args = options.lan ? ["--lan"] : [];
+  const adbPath = vscodeConfigPath("adbPath");
+  if (adbPath) {
+    args.push("--adb", adbPath);
+  }
   const child = cp.spawn(binary, args, {
     detached: true,
     stdio: "ignore",

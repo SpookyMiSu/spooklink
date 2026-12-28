@@ -140,6 +140,9 @@ Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
 | `POST` | `/v1/windows/heartbeat` | Latido de ventana. |
 | `POST` | `/v1/windows/unregister` | Cierre de ventana. |
 | `GET` | `/v1/windows/{windowId}/focus` | Long-poll de foco para esa ventana. |
+| `GET` | `/v1/adb/devices` | Dispositivos ADB en estado `device` (token local). |
+| `GET` | `/v1/adb/screencap?serial=...` | Captura PNG del dispositivo (token local). |
+| `POST` | `/v1/adb/input` | Clic, deslizamiento, Inicio o Atrás con coordenadas validadas. |
 
 Las rutas `/v1/*` requieren token local para la extensión o token de
 dispositivo para la app, según corresponda.

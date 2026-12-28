@@ -36,6 +36,10 @@
       {
         "command": "spooklink.installHooks",
         "title": "SpookLink: Configurar hooks de Copilot"
+      },
+      {
+        "command": "spooklink.showPhone",
+        "title": "SpookLink: Ver telefono"
       }
     ],
     "configuration": {

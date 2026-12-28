@@ -16,6 +16,11 @@ Comandos:
 - `SpookLink: Abrir 9040 en el movil`
 - `SpookLink: Detener motor local`
 - `SpookLink: Configurar hooks de Copilot`
+- `SpookLink: Ver telefono`
+
+La vista del teléfono muestra capturas cada ~650 ms (1,5 fps), permite elegir
+entre varios dispositivos ADB, tocar la pantalla, deslizar en modo «Deslizar» y
+volver con los botones Inicio y Atrás. No es un espejo de video fluido.
 
 Al abrir VS Code la extensión arranca `spooklinkd` en loopback (si existe el
 binario) y registra la ventana. El comando de hooks escribe

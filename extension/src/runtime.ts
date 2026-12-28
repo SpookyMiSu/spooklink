@@ -79,6 +79,50 @@ export function pollFocus(windowId: string, token: string, timeoutMs = 20000): P
   });
 }
 
+export function requestLocalBuffer(
+  method: string,
+  route: string,
+  token?: string,
+  timeoutMs = 8000,
+): Promise<Buffer> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    return Promise.reject(new Error("El motor de SpookLink no esta iniciado."));
+  }
+  const headers: Record<string, string> = {};
+  if (token !== undefined) {
+    headers["X-SpookLink-Token"] = token;
+  }
+  return new Promise<Buffer>((resolve, reject) => {
+    const request = http.request(
+      {
+        host: "127.0.0.1",
+        port: runtime.localPort,
+        path: route,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () => {
+          const status = response.statusCode ?? 0;
+          const raw = Buffer.concat(chunks);
+          if (status < 200 || status >= 300) {
+            reject(new Error(`HTTP ${status}: ${raw.toString("utf8")}`));
+            return;
+          }
+          resolve(raw);
+        });
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("Tiempo de espera agotado.")));
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 export function requestLocal<T>(
   method: string,
   route: string,

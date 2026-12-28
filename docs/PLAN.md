@@ -331,7 +331,7 @@ un error no recuperable pasa a `error`. Con varias ventanas abiertas se ven
 sus sesiones y se puede enfocar la ventana correcta. La app sigue funcionando
 tras recargar la extensión y tras reconectar el WebSocket.
 
-### Fase 1b: ver el teléfono por capturas (2 a 4 días, opcional)
+### Fase 1b: ver el teléfono por capturas (entregada 2026-12-28)
 
 - Comando "SpookLink: Ver teléfono".
 - Panel Webview con capturas de `adb exec-out screencap -p` a 1-2 fps.

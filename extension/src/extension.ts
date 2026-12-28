@@ -12,6 +12,7 @@ import {
   resolveHookBinary,
   stopDaemonByRuntime,
 } from "./daemon";
+import { showPhone } from "./phone";
 import { pollFocus, readRuntime, requestLocal } from "./runtime";
 
 const execFile = promisify(cp.execFile);
@@ -40,6 +41,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.openWeb9040", () => openWeb9040()),
     vscode.commands.registerCommand("spooklink.stopDaemon", () => stopDaemon()),
     vscode.commands.registerCommand("spooklink.installHooks", () => installHooks(context)),
+    vscode.commands.registerCommand("spooklink.showPhone", () => showPhone(context)),
   );
 
   void activateEngine(context);
