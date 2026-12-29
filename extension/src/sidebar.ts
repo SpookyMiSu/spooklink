@@ -480,6 +480,7 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
   let sessions = [];
   let answerDrafts = {};
   let settingsLoaded = false;
+  let lastSessionsJson = '';
 
   function post(message) { vscode.postMessage(message); }
 
@@ -586,12 +587,43 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
   function renderSessions() {
     const host = $('sessions');
     if (!sessions || sessions.length === 0) {
+      lastSessionsJson = '[]';
       host.className = 'empty';
       host.textContent = 'Sin sesiones activas.';
       return;
     }
+    const signature = JSON.stringify(sessions);
+    if (signature === lastSessionsJson) return;
+    lastSessionsJson = signature;
+    const active = document.activeElement;
+    let focusKey = null;
+    let selectionStart = null;
+    let selectionEnd = null;
+    if (active instanceof HTMLInputElement && host.contains(active) && active.type === 'text') {
+      const qtext = active.getAttribute('data-qtext');
+      const qid = active.getAttribute('data-qid');
+      if (qtext) focusKey = 'qtext:' + qtext;
+      else if (qid) focusKey = 'qid:' + qid;
+      selectionStart = active.selectionStart;
+      selectionEnd = active.selectionEnd;
+    }
     host.className = '';
     host.innerHTML = sessions.map(sessionHtml).join('');
+    if (focusKey) {
+      const attr = focusKey.startsWith('qtext:') ? 'data-qtext' : 'data-qid';
+      const value = focusKey.slice(focusKey.indexOf(':') + 1);
+      const input = host.querySelector('input[' + attr + '="' + CSS.escape(value) + '"]');
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+        if (selectionStart !== null && selectionEnd !== null) {
+          try {
+            input.setSelectionRange(selectionStart, selectionEnd);
+          } catch {
+            // Seleccion no aplicable a este tipo de input.
+          }
+        }
+      }
+    }
   }
 
   document.addEventListener('change', (event) => {
