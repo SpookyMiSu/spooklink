@@ -66,6 +66,10 @@ export async function ensureDaemon(
   if (adbPath) {
     args.push("--adb", adbPath);
   }
+  const scrcpyPath = vscodeConfigPath("scrcpyPath");
+  if (scrcpyPath) {
+    args.push("--scrcpy", scrcpyPath);
+  }
   const child = cp.spawn(binary, args, {
     detached: true,
     stdio: "ignore",

@@ -44,6 +44,14 @@
       {
         "command": "spooklink.manageDevices",
         "title": "SpookLink: Gestionar dispositivos"
+      },
+      {
+        "command": "spooklink.showMirror",
+        "title": "SpookLink: Espejo fluido (scrcpy)"
+      },
+      {
+        "command": "spooklink.stopMirror",
+        "title": "SpookLink: Detener espejo fluido"
       }
     ],
     "configuration": {
@@ -63,6 +71,11 @@
           "type": "string",
           "default": "",
           "description": "Ruta al binario spooklink-hook. Si se deja vacio se busca junto a la extension o en target/debug."
+        },
+        "spooklink.scrcpyPath": {
+          "type": "string",
+          "default": "",
+          "description": "Ruta al binario scrcpy. Si se deja vacio se usa el del PATH."
         },
         "spooklink.autostart": {
           "type": "boolean",

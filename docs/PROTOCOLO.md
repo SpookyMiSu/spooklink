@@ -145,6 +145,9 @@ Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
 | `POST` | `/v1/adb/input` | Clic, deslizamiento, Inicio o Atrás con coordenadas validadas. |
 | `GET` | `/v1/devices` | Dispositivos emparejados (id y nombre, sin hashes). |
 | `POST` | `/v1/devices/revoke` | Revoca un dispositivo y cierra sus WebSocket. |
+| `GET` | `/v1/scrcpy/status` | Disponibilidad y estado de la ventana de espejo. |
+| `POST` | `/v1/scrcpy/start` | Abre el espejo fluido de `scrcpy` para un serial. |
+| `POST` | `/v1/scrcpy/stop` | Cierra la ventana de espejo activa. |
 
 Las rutas `/v1/*` requieren token local para la extensión o token de
 dispositivo para la app, según corresponda.

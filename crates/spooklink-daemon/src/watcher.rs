@@ -340,7 +340,11 @@ mod tests {
         .expect("workspace.json");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../spooklink-core/testdata/transcripts/working.jsonl");
-        fs::copy(fixture, transcripts.join("session-x.jsonl")).expect("copiar fixture");
+        let copied = transcripts.join("session-x.jsonl");
+        fs::copy(fixture, &copied).expect("copiar fixture");
+        if let Ok(file) = fs::File::options().write(true).open(&copied) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
 
         let now = Utc::now() + chrono::Duration::seconds(30);
         let mut watcher = TranscriptWatcher::new();

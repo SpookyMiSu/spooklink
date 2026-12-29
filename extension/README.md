@@ -17,10 +17,17 @@ Comandos:
 - `SpookLink: Detener motor local`
 - `SpookLink: Configurar hooks de Copilot`
 - `SpookLink: Ver telefono`
+- `SpookLink: Espejo fluido (scrcpy)`
+- `SpookLink: Detener espejo fluido`
 
 La vista del teléfono muestra capturas cada ~650 ms (1,5 fps), permite elegir
 entre varios dispositivos ADB, tocar la pantalla, deslizar en modo «Deslizar» y
 volver con los botones Inicio y Atrás. No es un espejo de video fluido.
+
+Para el espejo fluido real, la extensión lanza `scrcpy` (ventana externa) a
+través del daemon. Requiere `scrcpy` en el `PATH` o configurado en
+`spooklink.scrcpyPath`; en Windows se instala con
+`winget install Genymobile.scrcpy`.
 
 Al abrir VS Code la extensión arranca `spooklinkd` en loopback (si existe el
 binario) y registra la ventana. El comando de hooks escribe

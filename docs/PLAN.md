@@ -350,13 +350,14 @@ No se presenta como espejo de video fluido.
 - WebSocket persistente con reconexión y token revocable.
 - Migrar los avisos actuales solo con autorización del usuario.
 
-### Fase 3: espejo fluido (1 a 3 semanas)
+### Fase 3: espejo fluido (entregada 2026-12-28)
 
-- Spike con `scrcpy` como ventana externa.
+- Spike con `scrcpy` como ventana externa (elegido).
 - Investigar si se puede integrar el video en un Webview; alternativas:
-  `ws-scrcpy`, un cliente scrcpy en Node o `screenrecord` con WebCodecs.
-- Decidir si el resultado debe estar embebido en VS Code o aceptar una ventana
-  externa.
+  `ws-scrcpy`, un cliente scrcpy en Node o `screenrecord` con WebCodecs
+  (evaluadas y aparcadas; ver `docs/ESTADO-FASE3.md`).
+- Decisión: la ventana externa de `scrcpy` es el espejo fluido oficial y
+  `SpookLink: Ver telefono` queda como visor ligero integrado.
 
 ### Fase 4: interacción de chat desde el móvil (investigación)
 

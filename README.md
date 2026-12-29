@@ -36,6 +36,9 @@ del teléfono desde el mismo entorno.
   app Android multi-módulo (core/feature), foreground service con notificación
   de estado y acción de reconectar, canales de notificación de alta prioridad,
   pantalla de Ajustes y revocación de dispositivos desde la extensión.
+- **Fase 3 entregada** (ver [docs/ESTADO-FASE3.md](docs/ESTADO-FASE3.md)):
+  espejo fluido con ventana externa de `scrcpy` gestionada por el daemon y la
+  extensión, con parada, selección de dispositivo y estado del espejo.
 - Arquitectura aprobada: daemon Rust local por equipo (`spooklinkd`) +
   extensión VS Code fina en TypeScript + app Android nueva con Kotlin/Compose
   y core Rust/UniFFI. Un QR único por equipo para todas las ventanas de VS

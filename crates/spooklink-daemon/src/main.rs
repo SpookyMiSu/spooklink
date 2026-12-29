@@ -8,6 +8,7 @@ use std::{
 };
 
 mod adb;
+mod scrcpy;
 mod watcher;
 
 use anyhow::{Context, Result};
@@ -55,6 +56,8 @@ struct Args {
     lan: bool,
     #[arg(long, default_value = "adb")]
     adb: String,
+    #[arg(long, default_value = "scrcpy")]
+    scrcpy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +157,31 @@ struct ScreencapQuery {
     serial: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScrcpyStatusResponse {
+    available: bool,
+    path: Option<String>,
+    running: bool,
+    serial: Option<String>,
+    title: Option<String>,
+    pid: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScrcpyStartResponse {
+    serial: String,
+    title: String,
+    pid: u32,
+    max_size: u32,
+}
+
+struct ScrcpyState {
+    child: std::process::Child,
+    session: scrcpy::ScrcpySession,
+}
+
 type ApiError = (StatusCode, Json<ErrorResponse>);
 
 struct AppState {
@@ -164,6 +192,8 @@ struct AppState {
     lan_port: u16,
     lan_enabled: bool,
     adb_path: String,
+    scrcpy_path: Option<String>,
+    scrcpy: Mutex<Option<ScrcpyState>>,
     tracker: Mutex<SessionTracker>,
     devices: Mutex<Vec<DeviceRecord>>,
     pairing: Mutex<Option<PairingSession>>,
@@ -194,6 +224,11 @@ async fn main() -> Result<()> {
     let local_token = random_token(24);
     let (tx, _) = broadcast::channel::<DaemonMessage>(128);
     let (revocations, _) = broadcast::channel::<String>(32);
+    let scrcpy_path = scrcpy::resolve_scrcpy_path(&args.scrcpy);
+    match scrcpy_path.as_deref() {
+        Some(path) => info!("scrcpy disponible en {path}"),
+        None => info!("scrcpy no encontrado; el espejo fluido queda desactivado"),
+    }
 
     let state = Arc::new(AppState {
         equipment: EquipmentInfo {
@@ -206,6 +241,8 @@ async fn main() -> Result<()> {
         lan_port: args.lan_port,
         lan_enabled: args.lan,
         adb_path: args.adb.clone(),
+        scrcpy_path,
+        scrcpy: Mutex::new(None),
         tracker: Mutex::new(SessionTracker::new()),
         devices: Mutex::new(devices),
         pairing: Mutex::new(None),
@@ -272,6 +309,10 @@ async fn main() -> Result<()> {
         .await
         .context("servidor local detenido")?;
 
+    if let Some(mut current) = state.scrcpy.lock().await.take() {
+        scrcpy::terminate(&mut current.child);
+    }
+
     Ok(())
 }
 
@@ -285,6 +326,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/windows", get(windows))
         .route("/v1/windows/{window_id}/focus", get(focus_poll))
         .route("/v1/adb/devices", get(adb_devices))
+        .route("/v1/scrcpy/status", get(scrcpy_status))
+        .route("/v1/scrcpy/start", post(scrcpy_start))
+        .route("/v1/scrcpy/stop", post(scrcpy_stop))
         .route("/v1/adb/screencap", get(adb_screencap))
         .route("/v1/adb/input", post(adb_input))
         .route("/v1/devices", get(pair_devices))
@@ -606,6 +650,109 @@ async fn revoke_device(
     }
     info!("dispositivo revocado: {}", device_id);
     let _ = state.revocations.send(device_id);
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn scrcpy_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<ScrcpyStatusResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    let mut guard = state.scrcpy.lock().await;
+    if let Some(current) = guard.as_mut() {
+        match current.child.try_wait() {
+            Ok(Some(_)) | Err(_) => {
+                *guard = None;
+            }
+            Ok(None) => {
+                return Ok(Json(ScrcpyStatusResponse {
+                    available: true,
+                    path: state.scrcpy_path.clone(),
+                    running: true,
+                    serial: Some(current.session.serial.clone()),
+                    title: Some(current.session.title.clone()),
+                    pid: Some(current.session.pid),
+                }));
+            }
+        }
+    }
+    Ok(Json(ScrcpyStatusResponse {
+        available: state.scrcpy_path.is_some(),
+        path: state.scrcpy_path.clone(),
+        running: false,
+        serial: None,
+        title: None,
+        pid: None,
+    }))
+}
+
+async fn scrcpy_start(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<scrcpy::ScrcpyStartRequest>,
+) -> Result<Json<ScrcpyStartResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    let scrcpy_path = state.scrcpy_path.clone().ok_or_else(|| {
+        error(
+            StatusCode::NOT_IMPLEMENTED,
+            "scrcpy_unavailable",
+            "scrcpy no esta instalado; instala scrcpy o configura spooklink.scrcpyPath",
+        )
+    })?;
+    let (serial, max_size, title) = scrcpy::validate_start(&request).map_err(adb_api_error)?;
+    let devices = adb::list_devices(&state.adb_path)
+        .await
+        .map_err(adb_api_error)?;
+    adb::ensure_device_exists(&devices, &serial).map_err(adb_api_error)?;
+
+    {
+        let mut guard = state.scrcpy.lock().await;
+        if let Some(mut current) = guard.take() {
+            scrcpy::terminate(&mut current.child);
+        }
+    }
+
+    let child = scrcpy::launch(&scrcpy_path, &serial, max_size, &title, request.stay_awake)
+        .map_err(|message| {
+            error(
+                StatusCode::BAD_GATEWAY,
+                "scrcpy_failed",
+                &format!("no se pudo iniciar scrcpy: {message}"),
+            )
+        })?;
+    let pid = child.id();
+    info!("scrcpy iniciado: serial={} pid={}", serial, pid);
+
+    {
+        let mut guard = state.scrcpy.lock().await;
+        *guard = Some(ScrcpyState {
+            child,
+            session: scrcpy::ScrcpySession {
+                pid,
+                serial: serial.clone(),
+                title: title.clone(),
+            },
+        });
+    }
+
+    Ok(Json(ScrcpyStartResponse {
+        serial,
+        title,
+        pid,
+        max_size,
+    }))
+}
+
+async fn scrcpy_stop(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<OkResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    let mut guard = state.scrcpy.lock().await;
+    if let Some(mut current) = guard.take() {
+        scrcpy::terminate(&mut current.child);
+        info!("scrcpy detenido: serial={}", current.session.serial);
+    }
     Ok(Json(OkResponse { ok: true }))
 }
 

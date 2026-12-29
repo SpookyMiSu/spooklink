@@ -30,6 +30,29 @@ interface DeviceSummary {
   name: string;
 }
 
+interface AdbDevice {
+  serial: string;
+  state: string;
+  model?: string | null;
+  product?: string | null;
+}
+
+interface ScrcpyStatus {
+  available: boolean;
+  path?: string | null;
+  running: boolean;
+  serial?: string | null;
+  title?: string | null;
+  pid?: number | null;
+}
+
+interface ScrcpyStartResponse {
+  serial: string;
+  title: string;
+  pid: number;
+  maxSize: number;
+}
+
 const instanceId = randomUUID();
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -48,6 +71,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.installHooks", () => installHooks(context)),
     vscode.commands.registerCommand("spooklink.showPhone", () => showPhone(context)),
     vscode.commands.registerCommand("spooklink.manageDevices", () => manageDevices()),
+    vscode.commands.registerCommand("spooklink.showMirror", () => showMirror()),
+    vscode.commands.registerCommand("spooklink.stopMirror", () => stopMirror()),
   );
 
   void activateEngine(context);
@@ -269,6 +294,107 @@ async function openWeb9040(): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(`SpookLink: no se pudo abrir 9040: ${message}`);
+  }
+}
+
+async function showMirror(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    void vscode.window.showInformationMessage("SpookLink: el motor no esta iniciado.");
+    return;
+  }
+
+  let status: ScrcpyStatus;
+  try {
+    status = await requestLocal<ScrcpyStatus>(
+      "GET",
+      "/v1/scrcpy/status",
+      undefined,
+      runtime.localToken,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudo consultar scrcpy: ${message}`);
+    return;
+  }
+
+  if (!status.available) {
+    const action = await vscode.window.showWarningMessage(
+      'SpookLink: no se encontro "scrcpy". Instalalo con "winget install Genymobile.scrcpy" o configura spooklink.scrcpyPath.',
+      "Abrir ajustes",
+    );
+    if (action === "Abrir ajustes") {
+      void vscode.commands.executeCommand("workbench.action.openSettings", "spooklink.scrcpyPath");
+    }
+    return;
+  }
+
+  let devices: AdbDevice[] = [];
+  try {
+    const all = await requestLocal<AdbDevice[]>(
+      "GET",
+      "/v1/adb/devices",
+      undefined,
+      runtime.localToken,
+    );
+    devices = all.filter((device) => device.state === "device");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudieron listar dispositivos: ${message}`);
+    return;
+  }
+
+  if (devices.length === 0) {
+    void vscode.window.showWarningMessage(
+      "SpookLink: no hay dispositivos Android conectados por ADB.",
+    );
+    return;
+  }
+
+  let serial = devices[0].serial;
+  if (devices.length > 1) {
+    const picked = await vscode.window.showQuickPick(
+      devices.map((device) => ({
+        label: device.model || device.product || device.serial,
+        description: device.serial,
+        serial: device.serial,
+      })),
+      { placeHolder: "Elige el dispositivo para el espejo fluido" },
+    );
+    if (!picked) {
+      return;
+    }
+    serial = picked.serial;
+  }
+
+  try {
+    const started = await requestLocal<ScrcpyStartResponse>(
+      "POST",
+      "/v1/scrcpy/start",
+      { serial, maxSize: 1024 },
+      runtime.localToken,
+    );
+    void vscode.window.showInformationMessage(
+      `SpookLink: espejo fluido iniciado en ventana externa "${started.title}" (PID ${started.pid}).`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudo iniciar el espejo: ${message}`);
+  }
+}
+
+async function stopMirror(): Promise<void> {
+  const runtime = readRuntime();
+  if (!runtime) {
+    void vscode.window.showInformationMessage("SpookLink: el motor no esta iniciado.");
+    return;
+  }
+  try {
+    await requestLocal("POST", "/v1/scrcpy/stop", {}, runtime.localToken);
+    void vscode.window.showInformationMessage("SpookLink: espejo fluido detenido.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(`SpookLink: no se pudo detener el espejo: ${message}`);
   }
 }
 
