@@ -69,6 +69,9 @@ pub struct PendingAction {
 pub struct SessionView {
     pub session_id: String,
     pub project: String,
+    /// Titulo de la sesion de chat que muestra VS Code, si se conoce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub window_id: Option<String>,
     pub status: SessionStatus,
     pub tool: Option<String>,

@@ -47,6 +47,7 @@ interface PendingAction {
 interface SessionView {
   sessionId: string;
   project: string;
+  title?: string | null;
   windowId?: string | null;
   status: string;
   tool?: string | null;
@@ -626,9 +627,14 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
       }
     }
     const tool = session.tool ? '<div class="small muted">Herramienta: ' + escapeHtml(session.tool) + '</div>' : '';
+    const heading = session.title && session.title.trim() ? session.title : (session.project || 'Sesion');
+    const projectLine = session.title && session.title.trim() && session.project && session.project !== session.title
+      ? '<div class="small muted">' + escapeHtml(session.project) + '</div>'
+      : '';
     return '<div class="session" data-session="' + escapeHtml(session.sessionId) + '">' +
-      '<div class="row between"><strong>' + escapeHtml(session.project || 'Sesion') + '</strong>' +
+      '<div class="row between"><strong>' + escapeHtml(heading) + '</strong>' +
       '<span class="pill ' + escapeHtml(session.status) + '">' + statusLabel(session.status) + '</span></div>' +
+      projectLine +
       tool +
       '<div class="small muted" data-elapsed>Tiempo: ' + elapsedLabel(session.startedAt) + '</div>' +
       pendingHtml +

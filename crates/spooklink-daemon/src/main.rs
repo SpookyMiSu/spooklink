@@ -1106,6 +1106,7 @@ async fn run_transcript_watcher(state: Arc<AppState>) {
                 match tracker.apply_transcript_snapshot(
                     &update.session_id,
                     &update.project,
+                    update.title.as_deref(),
                     &update.snapshot,
                     now,
                 ) {

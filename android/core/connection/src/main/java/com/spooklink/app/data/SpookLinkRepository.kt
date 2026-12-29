@@ -253,7 +253,8 @@ object SpookLinkRepository {
     }
 
     private fun notifyIfNeeded(session: SessionView) {
-        val project = session.project.ifEmpty { "Sesion" }
+        val project = session.title?.takeIf { it.isNotBlank() }
+            ?: session.project.ifEmpty { "Sesion" }
         val alert = when (session.status) {
             "needs_input" -> {
                 val pending = session.pendingAction

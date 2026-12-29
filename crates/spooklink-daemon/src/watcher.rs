@@ -19,6 +19,7 @@ const MAX_FILES_PER_SCAN: usize = 16;
 pub struct TranscriptUpdate {
     pub session_id: String,
     pub project: String,
+    pub title: Option<String>,
     pub snapshot: TranscriptSnapshot,
 }
 
@@ -44,18 +45,78 @@ impl Default for WatcherConfig {
 #[derive(Debug, Default)]
 pub struct TranscriptWatcher {
     seen: HashMap<PathBuf, SeenFile>,
+    titles: HashMap<PathBuf, CachedTitles>,
 }
 
 #[derive(Debug, Clone)]
 struct SeenFile {
     modified_ms: i64,
     size: u64,
-    last_event_key: String,
+    signature: String,
+    awaiting_tool: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedTitles {
+    modified_ms: i64,
+    titles: HashMap<String, String>,
+}
+
+/// Firma del estado derivado de un transcript: cambia cuando cambia el evento,
+/// el estado o la accion pendiente (no solo cuando cambia el archivo).
+fn snapshot_signature(snapshot: &TranscriptSnapshot, title: Option<&str>) -> String {
+    let pending = snapshot
+        .pending_action
+        .as_ref()
+        .map(|action| {
+            format!(
+                "{:?}/{}/{}",
+                action.kind,
+                action.tool,
+                action.request_id.clone().unwrap_or_default()
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{}|{:?}|{}|{}",
+        snapshot.last_event_key,
+        snapshot.status,
+        pending,
+        title.unwrap_or("")
+    )
 }
 
 impl TranscriptWatcher {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn title_for(&mut self, workspace_dir: &Path, session_id: &str) -> Option<String> {
+        let db_path = workspace_dir.join("state.vscdb");
+        let modified_ms = fs::metadata(&db_path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        if modified_ms == 0 {
+            return None;
+        }
+        let cache_entry = self.titles.get(workspace_dir);
+        if cache_entry.map(|entry| entry.modified_ms) != Some(modified_ms) {
+            let titles = read_session_titles(&db_path);
+            self.titles.insert(
+                workspace_dir.to_path_buf(),
+                CachedTitles {
+                    modified_ms,
+                    titles,
+                },
+            );
+        }
+        self.titles
+            .get(workspace_dir)
+            .and_then(|entry| entry.titles.get(session_id))
+            .cloned()
     }
 
     pub fn scan(
@@ -79,8 +140,20 @@ impl TranscriptWatcher {
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(0);
 
-            if let Some(seen) = self.seen.get(&file.path) {
-                if seen.modified_ms == modified_ms && seen.size == size {
+            let previous = self.seen.get(&file.path).cloned();
+            let unchanged = previous
+                .as_ref()
+                .map(|seen| seen.modified_ms == modified_ms && seen.size == size)
+                .unwrap_or(false);
+            if unchanged {
+                // Solo se re-evalua si habia una herramienta pedida sin ejecutar:
+                // el archivo no cambia, pero con el tiempo la sesion puede pasar
+                // a esperar permiso o respuesta.
+                let awaiting = previous
+                    .as_ref()
+                    .map(|seen| seen.awaiting_tool)
+                    .unwrap_or(false);
+                if !awaiting {
                     continue;
                 }
             }
@@ -95,21 +168,23 @@ impl TranscriptWatcher {
                 config.approval_idle_seconds,
                 config.done_idle_seconds,
             );
-
-            let previous_key = self
-                .seen
-                .get(&file.path)
-                .map(|seen| seen.last_event_key.clone());
+            let title = self.title_for(&file.workspace_dir, &file.session_id);
+            let signature = snapshot_signature(&snapshot, title.as_deref());
+            let changed = previous
+                .as_ref()
+                .map(|seen| seen.signature.as_str() != signature.as_str())
+                .unwrap_or(true);
             self.seen.insert(
                 file.path.clone(),
                 SeenFile {
                     modified_ms,
                     size,
-                    last_event_key: snapshot.last_event_key.clone(),
+                    signature,
+                    awaiting_tool: snapshot.awaiting_tool,
                 },
             );
 
-            if previous_key.as_deref() == Some(snapshot.last_event_key.as_str()) {
+            if !changed {
                 continue;
             }
             if snapshot.status == spooklink_protocol::SessionStatus::Unknown {
@@ -123,6 +198,7 @@ impl TranscriptWatcher {
             updates.push(TranscriptUpdate {
                 session_id: file.session_id,
                 project: file.project,
+                title,
                 snapshot,
             });
         }
@@ -130,11 +206,54 @@ impl TranscriptWatcher {
     }
 }
 
+/// Lee los titulos de las sesiones de chat que VS Code guarda en
+/// `state.vscdb` (`ItemTable`, clave `chat.ChatSessionStore.index`).
+fn read_session_titles(db_path: &Path) -> HashMap<String, String> {
+    let mut titles = HashMap::new();
+    let Ok(connection) = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return titles;
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(400));
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = 'chat.ChatSessionStore.index'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let Some(raw) = raw else {
+        return titles;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return titles;
+    };
+    // El indice es `{ version, entries: { <sessionId>: { title, ... } } }`.
+    let map = value
+        .get("entries")
+        .and_then(|entries| entries.as_object())
+        .or_else(|| value.as_object());
+    if let Some(map) = map {
+        for (session_id, entry) in map {
+            if let Some(title) = entry.get("title").and_then(|item| item.as_str()) {
+                let trimmed = title.trim();
+                if !trimmed.is_empty() {
+                    titles.insert(session_id.clone(), trimmed.to_string());
+                }
+            }
+        }
+    }
+    titles
+}
+
 #[derive(Debug, Clone)]
 pub struct DiscoveredTranscript {
     pub session_id: String,
     pub project: String,
     pub path: PathBuf,
+    pub workspace_dir: PathBuf,
 }
 
 pub fn workspace_storage_root() -> Option<PathBuf> {
@@ -204,6 +323,7 @@ pub fn discover_transcripts(
                     session_id: stem.to_string(),
                     project: project.clone(),
                     path,
+                    workspace_dir: workspace_dir.clone(),
                 },
             ));
         }
@@ -360,6 +480,106 @@ mod tests {
 
         let second = watcher.scan(&root, now, &config);
         assert!(second.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_reads_session_title_from_state_db() {
+        let root = std::env::temp_dir().join(format!("spooklink-title-{}", uuid::Uuid::new_v4()));
+        let workspace = root.join("h1");
+        let transcripts = workspace.join("GitHub.copilot-chat").join("transcripts");
+        fs::create_dir_all(&transcripts).expect("crear directorios");
+        fs::write(
+            workspace.join("workspace.json"),
+            "{\"folder\":\"file:///c%3A/work/demo\"}",
+        )
+        .expect("workspace.json");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../spooklink-core/testdata/transcripts/working.jsonl");
+        let copied = transcripts.join("session-t.jsonl");
+        fs::copy(fixture, &copied).expect("copiar fixture");
+        if let Ok(file) = fs::File::options().write(true).open(&copied) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+        let connection = rusqlite::Connection::open(workspace.join("state.vscdb")).expect("db");
+        connection
+            .execute(
+                "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
+                [],
+            )
+            .expect("tabla");
+        connection
+            .execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+                rusqlite::params![
+                    "chat.ChatSessionStore.index",
+                    "{\"version\":1,\"entries\":{\"session-t\":{\"title\":\"Analisis de spooklink con rust\"}}}"
+                ],
+            )
+            .expect("insert");
+        drop(connection);
+
+        let now = Utc::now() + chrono::Duration::seconds(30);
+        let mut watcher = TranscriptWatcher::new();
+        let config = WatcherConfig {
+            active_window: Duration::from_secs(3600),
+            ..WatcherConfig::default()
+        };
+
+        let first = watcher.scan(&root, now, &config);
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0].title.as_deref(),
+            Some("Analisis de spooklink con rust")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn re_evaluates_unchanged_transcript_waiting_for_permission() {
+        let root = std::env::temp_dir().join(format!("spooklink-approval-{}", uuid::Uuid::new_v4()));
+        let workspace = root.join("h1");
+        let transcripts = workspace.join("GitHub.copilot-chat").join("transcripts");
+        fs::create_dir_all(&transcripts).expect("crear directorios");
+        fs::write(
+            workspace.join("workspace.json"),
+            "{\"folder\":\"file:///c%3A/work/demo\"}",
+        )
+        .expect("workspace.json");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../spooklink-core/testdata/transcripts/approval.jsonl");
+        let copied = transcripts.join("session-a.jsonl");
+        fs::copy(fixture, &copied).expect("copiar fixture");
+        if let Ok(file) = fs::File::options().write(true).open(&copied) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+
+        let mut watcher = TranscriptWatcher::new();
+        let config = WatcherConfig {
+            active_window: Duration::from_secs(3600),
+            ..WatcherConfig::default()
+        };
+        let early = Utc.with_ymd_and_hms(2026, 12, 28, 22, 0, 5).unwrap();
+        let late = Utc.with_ymd_and_hms(2026, 12, 28, 22, 0, 40).unwrap();
+
+        let first = watcher.scan(&root, early, &config);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].snapshot.status, spooklink_protocol::SessionStatus::Working);
+
+        // Mismo archivo, sin cambios: debe re-evaluarse y pasar a pedir permiso.
+        let second = watcher.scan(&root, late, &config);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].snapshot.status, spooklink_protocol::SessionStatus::NeedsInput);
+        assert_eq!(
+            second[0]
+                .snapshot
+                .pending_action
+                .as_ref()
+                .map(|action| action.kind),
+            Some(spooklink_protocol::PendingKind::Approval)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

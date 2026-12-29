@@ -127,6 +127,47 @@
 - Verificado durante 15 s con el daemon en LAN: ninguna ventana de consola
   visible en el escritorio.
 
+## Permiso de herramienta y nombre de sesión (2026-12-29)
+
+### Qué fallaba
+
+- Un agente pidió ejecutar `run_in_terminal` y VS Code esperaba el permiso del
+  usuario. En el teléfono la sesión seguía como «Trabajando» y no notificaba.
+- Causa: VS Code no dispara hook de Copilot para el diálogo de permiso (solo
+  `preToolUse`/`postToolUse` cuando la herramienta ya corre), y el watcher
+  ignoraba el transcript si el archivo no cambiaba. El estado de espera de
+  permiso vive en el transcript (`assistant.message` con la herramienta pedida
+  y sin `tool.execution_start`) y solo lo detecta el análisis tras 15 s, pero
+  nunca se re-evaluaba porque el archivo quedaba igual.
+- Además, el hook `preToolUse` de la herramienta pedida dejaba la sesión en
+  `working`, y el tracker descartaba el snapshot del transcript por venir de un
+  hook.
+
+### Entregado
+
+- `TranscriptSnapshot.awaiting_tool`: indica que hay una herramienta pedida sin
+  ejecutar. El watcher guarda una firma del estado derivado (evento, estado,
+  acción pendiente, título) y re-evalúa el archivo aunque no cambie mientras
+  `awaiting_tool` esté activo.
+- El tracker acepta el snapshot de aprobación de un transcript aunque la sesión
+  venga de hook (el `approval` de la misma herramienta pisa el `working`).
+- `SessionView.title`: título de la sesión de chat leído de
+  `workspaceStorage/*/state.vscdb` (`chat.ChatSessionStore.index`, clave
+  `entries`). Lo muestran la app Android (título + projeto debajo), el panel
+  lateral y el título de las notificaciones.
+- `PendingAction` de aprobación con título «Permiso para ejecutar <herramienta>».
+
+### Verificación
+
+- `cargo test --workspace` verde, con pruebas nuevas: `scan_reads_session_title_from_state_db`,
+  `re_evaluates_unchanged_transcript_waiting_for_permission`,
+  `transcript_approval_overrides_hook_working`.
+- E2E en el móvil con una sesión real que esperaba permiso de `run_in_terminal`:
+  la app la mostró como «Espera respuesta» con los botones Permitir/Denegar y
+  notificó el cambio; se ve el título «Mejora responsiva del dashboard de
+  Spooktrace» y «Análisis de SpookLink con Rust».
+- Panel lateral y extensión 0.1.9 instalados; APK instalado.
+
 ## Límites conocidos
 
 - Responder una elicitación del chat CLI (`ask_user`) no está soportado: VS Code

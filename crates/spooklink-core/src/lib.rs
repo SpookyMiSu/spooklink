@@ -18,6 +18,7 @@ enum SessionSource {
 struct SessionState {
     session_id: String,
     project: String,
+    title: Option<String>,
     window_id: Option<String>,
     status: SessionStatus,
     tool: Option<String>,
@@ -33,6 +34,7 @@ impl SessionState {
         Self {
             session_id,
             project,
+            title: None,
             window_id: None,
             status: SessionStatus::Unknown,
             tool: None,
@@ -48,6 +50,7 @@ impl SessionState {
         SessionView {
             session_id: self.session_id.clone(),
             project: self.project.clone(),
+            title: self.title.clone(),
             window_id: self.window_id.clone(),
             status: self.status,
             tool: self.tool.clone(),
@@ -180,12 +183,14 @@ impl SessionTracker {
         &mut self,
         session_id: &str,
         project: &str,
+        title: Option<&str>,
         snapshot: &transcripts::TranscriptSnapshot,
         now: DateTime<Utc>,
     ) -> Option<SessionView> {
         if session_id.trim().is_empty() {
             return None;
         }
+        let title = title.map(str::trim).filter(|value| !value.is_empty());
         let mut is_new = false;
         let state = match self.sessions.get_mut(session_id) {
             Some(state) => state,
@@ -200,21 +205,55 @@ impl SessionTracker {
         };
 
         if !is_new {
+            let snapshot_is_approval = snapshot
+                .pending_action
+                .as_ref()
+                .map(|action| action.kind == PendingKind::Approval)
+                .unwrap_or(false);
             if state.source == SessionSource::Hook {
-                return None;
-            }
-            if state.source == SessionSource::Transcript && state.source_key == snapshot.last_event_key {
-                return None;
-            }
-            if let Some(stamp) = snapshot.last_activity_at {
-                if stamp < state.last_activity_at {
+                // Los hooks no emiten evento cuando VS Code abre el dialogo de
+                // permiso: eso solo se ve en el transcript (herramienta pedida
+                // y sin `tool.execution_start` pasados unos segundos). Solo ese
+                // caso puede pisar el estado de un hook.
+                if !snapshot_is_approval {
+                    if title.is_some() && state.title.as_deref() != title {
+                        state.title = title.map(ToString::to_string);
+                        return Some(state.view());
+                    }
                     return None;
+                }
+                if let Some(tool) = snapshot
+                    .pending_action
+                    .as_ref()
+                    .map(|action| action.tool.as_str())
+                    .filter(|tool| !tool.is_empty())
+                {
+                    if let Some(current) = state.tool.as_deref() {
+                        if current != tool {
+                            return None;
+                        }
+                    }
+                }
+            } else {
+                if state.source == SessionSource::Transcript
+                    && state.source_key == snapshot.last_event_key
+                    && state.title.as_deref() == title
+                {
+                    return None;
+                }
+                if let Some(stamp) = snapshot.last_activity_at {
+                    if stamp < state.last_activity_at {
+                        return None;
+                    }
                 }
             }
         }
 
         if !project.is_empty() {
             state.project = project.to_string();
+        }
+        if title.is_some() {
+            state.title = title.map(ToString::to_string);
         }
         state.status = snapshot.status;
         state.tool = snapshot.tool.clone();
@@ -390,25 +429,63 @@ mod tests {
             status: SessionStatus::Working,
             tool: Some("read_file".to_string()),
             pending_action: None,
+            awaiting_tool: false,
             started_at: Some(Utc::now()),
             last_activity_at: Some(Utc::now()),
             last_event_key: "e1".to_string(),
         };
 
         let view = tracker
-            .apply_transcript_snapshot("sess-1", "demo", &snapshot, Utc::now())
+            .apply_transcript_snapshot("sess-1", "demo", Some("Titulo"), &snapshot, Utc::now())
             .expect("new session");
         assert_eq!(view.project, "demo");
+        assert_eq!(view.title.as_deref(), Some("Titulo"));
         assert_eq!(view.status, SessionStatus::Working);
         assert_eq!(view.tool.as_deref(), Some("read_file"));
 
-        let same = tracker.apply_transcript_snapshot("sess-1", "demo", &snapshot, Utc::now());
+        let same =
+            tracker.apply_transcript_snapshot("sess-1", "demo", Some("Titulo"), &snapshot, Utc::now());
         assert!(same.is_none(), "mismo event key no debe emitir cambio");
 
         let assigned = tracker
             .set_window("sess-1", Some("win-1".to_string()))
             .expect("window changed");
         assert_eq!(assigned.window_id.as_deref(), Some("win-1"));
+    }
+
+    #[test]
+    fn transcript_approval_overrides_hook_working() {
+        let mut tracker = SessionTracker::new();
+        let mut pre = event(HookEventKind::PreToolUse);
+        pre.tool_name = Some("run_in_terminal".to_string());
+        let working = tracker.apply_hook_event(&pre);
+        assert_eq!(working.status, SessionStatus::Working);
+        assert!(working.pending_action.is_none());
+
+        let approval = transcripts::TranscriptSnapshot {
+            status: SessionStatus::NeedsInput,
+            tool: Some("run_in_terminal".to_string()),
+            pending_action: Some(PendingAction {
+                kind: PendingKind::Approval,
+                tool: "run_in_terminal".to_string(),
+                title: "Permiso".to_string(),
+                questions: Vec::new(),
+                request_id: Some("call-1".to_string()),
+                answerable: true,
+            }),
+            awaiting_tool: true,
+            started_at: None,
+            last_activity_at: Some(Utc::now() - chrono::Duration::seconds(20)),
+            last_event_key: "m1".to_string(),
+        };
+        let waiting = tracker
+            .apply_transcript_snapshot("s1", "demo", None, &approval, Utc::now())
+            .expect("approval debe mostrarse aunque el hook haya dejado Working");
+        assert_eq!(waiting.status, SessionStatus::NeedsInput);
+        assert_eq!(
+            waiting.pending_action.map(|action| action.kind),
+            Some(PendingKind::Approval)
+        );
     }
 
     #[test]
@@ -421,11 +498,12 @@ mod tests {
             status: SessionStatus::Done,
             tool: None,
             pending_action: None,
+            awaiting_tool: false,
             started_at: None,
             last_activity_at: None,
             last_event_key: "old".to_string(),
         };
-        let applied = tracker.apply_transcript_snapshot("s1", "demo", &snapshot, Utc::now());
+        let applied = tracker.apply_transcript_snapshot("s1", "demo", None, &snapshot, Utc::now());
         assert!(applied.is_none());
         assert_eq!(
             tracker.get("s1").map(|view| view.status),

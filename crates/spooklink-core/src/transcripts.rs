@@ -10,6 +10,10 @@ pub struct TranscriptSnapshot {
     pub status: SessionStatus,
     pub tool: Option<String>,
     pub pending_action: Option<PendingAction>,
+    /// Hay una herramienta pedida por el asistente que todavia no empezo a
+    /// ejecutarse; hay que re-evaluar el archivo aunque no cambie para detectar
+    /// la espera de permiso o de respuesta.
+    pub awaiting_tool: bool,
     pub started_at: Option<DateTime<Utc>>,
     pub last_activity_at: Option<DateTime<Utc>>,
     pub last_event_key: String,
@@ -21,6 +25,7 @@ impl TranscriptSnapshot {
             status: SessionStatus::Unknown,
             tool: None,
             pending_action: None,
+            awaiting_tool: false,
             started_at: None,
             last_activity_at: None,
             last_event_key: String::new(),
@@ -49,6 +54,7 @@ struct ParserState {
     pending_tools: Vec<PendingTool>,
     started_calls: Vec<String>,
     error_active: bool,
+    awaiting_tool: bool,
 }
 
 impl ParserState {
@@ -67,6 +73,7 @@ impl ParserState {
             pending_tools: Vec::new(),
             started_calls: Vec::new(),
             error_active: false,
+            awaiting_tool: false,
         }
     }
 
@@ -222,8 +229,10 @@ fn finalize(
         .filter(|tool| !state.started_calls.contains(&tool.tool_call_id))
         .cloned()
         .collect();
+    state.awaiting_tool = !active_pending.is_empty();
 
     if state.error_active {
+        state.awaiting_tool = false;
         return snapshot_from(state);
     }
 
@@ -279,7 +288,7 @@ fn finalize(
             state.pending_action = Some(PendingAction {
                 kind: PendingKind::Approval,
                 tool: first.name.clone(),
-                title: "Aprobacion pendiente".to_string(),
+                title: format!("Permiso para ejecutar {}", first.name),
                 questions: Vec::new(),
                 request_id,
                 answerable: true,
@@ -317,6 +326,7 @@ fn snapshot_from(state: ParserState) -> TranscriptSnapshot {
         status: state.status,
         tool: state.tool,
         pending_action: state.pending_action,
+        awaiting_tool: state.awaiting_tool,
         started_at: state.started_at,
         last_activity_at: state.last_activity_at,
         last_event_key: state.last_event_key,

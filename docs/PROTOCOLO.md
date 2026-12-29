@@ -94,6 +94,7 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 {
   "sessionId": "abc",
   "project": "mi-proyecto",
+  "title": "Mejora responsiva del dashboard",
   "windowId": "ventana-1",
   "status": "needs_input",
   "tool": "vscode_askQuestions",
@@ -121,6 +122,9 @@ Después, el daemon envía eventos incrementales con el mismo modelo de sesión.
 
 Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
 
+- `title` es el nombre visible de la sesion de chat que VS Code guarda en
+  `state.vscdb` (`ItemTable`, clave `chat.ChatSessionStore.index`, objetos
+  `entries`); es opcional y el cliente cae a `project` si no llega.
 - `requestId` es el `resolveId` del carrusel (`vscode_askQuestions`) o el
   `toolCallId` de la herramienta.
 - Cada pregunta lleva `id` = `<requestId>:<indice>`, que es la clave que espera
@@ -139,6 +143,12 @@ Estados: `working`, `needs_input`, `done`, `error`, `unknown`.
   (`workspaceStorage/*/GitHub.copilot-chat/transcripts/*.jsonl`) cada 2 s para
   cubrir sesiones sin hooks activos. El formato se interpreta en
   `spooklink-core::transcripts` y está cubierto con fixtures.
+- VS Code no emite hook al abrir el dialogo de permiso de una herramienta: la
+  espera de permiso se deduce del transcript (herramienta pedida en
+  `assistant.message` sin `tool.execution_start` tras el tiempo de estabilidad).
+  Aunque el archivo no cambie, el daemon lo re-evalua mientras haya una
+  herramienta pedida sin ejecutar, y ese caso `approval` puede sobreescribir el
+  `working` que dejo el hook.
 - Cada sesión se asocia a la ventana de VS Code cuyo workspace coincide con el
   `cwd` o el nombre del proyecto. En empate se prefiere la ventana de un solo
   proyecto.

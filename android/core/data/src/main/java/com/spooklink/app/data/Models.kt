@@ -33,6 +33,7 @@ data class PendingAction(
 data class SessionView(
     val sessionId: String,
     val project: String = "",
+    val title: String? = null,
     val windowId: String? = null,
     val status: String = "unknown",
     val tool: String? = null,

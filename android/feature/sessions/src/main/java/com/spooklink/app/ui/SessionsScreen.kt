@@ -233,10 +233,19 @@ private fun SessionCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = session.project.ifEmpty { "Sesion" },
+                        text = session.title?.takeIf { it.isNotBlank() } ?: session.project.ifEmpty { "Sesion" },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    if (!session.title.isNullOrBlank() && session.project.isNotBlank() &&
+                        session.title != session.project
+                    ) {
+                        Text(
+                            text = session.project,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (pinned) {
                         Text(
                             text = "Siguiendo",
