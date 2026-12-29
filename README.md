@@ -39,6 +39,10 @@ del teléfono desde el mismo entorno.
 - **Fase 3 entregada** (ver [docs/ESTADO-FASE3.md](docs/ESTADO-FASE3.md)):
   espejo fluido con ventana externa de `scrcpy` gestionada por el daemon y la
   extensión, con parada, selección de dispositivo y estado del espejo.
+- **Fase 4 y panel lateral** (ver [docs/ESTADO-FASE4.md](docs/ESTADO-FASE4.md)):
+  responder preguntas y aprobar/denegar herramientas desde el móvil y desde un
+  panel lateral de VS Code (`SpookLink` en la barra de actividad) con el estado
+  del motor, QR de emparejamiento, sesiones, dispositivos, ADB y ajustes.
 - Arquitectura aprobada: daemon Rust local por equipo (`spooklinkd`) +
   extensión VS Code fina en TypeScript + app Android nueva con Kotlin/Compose
   y core Rust/UniFFI. Un QR único por equipo para todas las ventanas de VS

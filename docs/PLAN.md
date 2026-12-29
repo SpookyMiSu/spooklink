@@ -359,13 +359,17 @@ No se presenta como espejo de video fluido.
 - Decisión: la ventana externa de `scrcpy` es el espejo fluido oficial y
   `SpookLink: Ver telefono` queda como visor ligero integrado.
 
-### Fase 4: interacción de chat desde el móvil (investigación)
+### Fase 4: interacción de chat desde el móvil (entregada 2026-12-28)
 
-- Buscar una vía estable para responder `vscode_askQuestions` o aprobar
-  permisos desde fuera de la UI de VS Code.
-- Si no hay API, no simular clics de la UI sin una decisión explícita.
-- Probablemente se entregue como lectura primero y respuestas después, con
-  limitaciones documentadas.
+- Entregado: responder `vscode_askQuestions` desde la app y desde un panel
+  lateral de VS Code (`SpookLink`) y aprobar/denegar herramientas con
+  `workbench.action.chat.acceptTool` / `skipTool`. Ver
+  [ESTADO-FASE4.md](ESTADO-FASE4.md).
+- Vía usada: comando interno `_chat.notifyQuestionCarouselAnswer` con el
+  `resolveId` del carrusel y las respuestas en el formato de VS Code.
+- Límite: las elicitaciones `ask_user` del chat CLI se muestran pero no se
+  pueden responder todavía (no hay comando público para el RPC del agent host).
+- No se simulan clics de la UI.
 
 ## 8. Complejidad estimada
 

@@ -1,7 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use spooklink_protocol::{
-    extract_questions, is_question_tool, PendingAction, PendingKind, SessionStatus,
+    attach_question_ids, extract_questions, is_local_question_tool, is_question_tool, PendingAction,
+    PendingKind, SessionStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,7 +235,15 @@ fn finalize(
         if !ask_tools.is_empty() {
             if idle_seconds >= question_idle_seconds {
                 let first = ask_tools[0];
-                let questions = extract_questions(&first.arguments);
+                let request_id = if first.tool_call_id.trim().is_empty() {
+                    None
+                } else {
+                    Some(first.tool_call_id.clone())
+                };
+                let questions = attach_question_ids(
+                    extract_questions(&first.arguments),
+                    request_id.as_deref(),
+                );
                 let title = questions
                     .first()
                     .map(|question| question.header.clone())
@@ -247,6 +256,8 @@ fn finalize(
                     tool: first.name.clone(),
                     title,
                     questions,
+                    request_id,
+                    answerable: is_local_question_tool(&first.name),
                 });
             } else {
                 state.status = SessionStatus::Working;
@@ -258,6 +269,11 @@ fn finalize(
 
         if idle_seconds >= approval_idle_seconds {
             let first = &active_pending[0];
+            let request_id = if first.tool_call_id.trim().is_empty() {
+                None
+            } else {
+                Some(first.tool_call_id.clone())
+            };
             state.status = SessionStatus::NeedsInput;
             state.tool = Some(first.name.clone());
             state.pending_action = Some(PendingAction {
@@ -265,6 +281,8 @@ fn finalize(
                 tool: first.name.clone(),
                 title: "Aprobacion pendiente".to_string(),
                 questions: Vec::new(),
+                request_id,
+                answerable: true,
             });
             return snapshot_from(state);
         }

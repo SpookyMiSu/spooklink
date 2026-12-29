@@ -1,6 +1,7 @@
 package com.spooklink.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,15 +20,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,11 +43,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.spooklink.app.data.ConnectionStatus
 import com.spooklink.app.data.PairedDevice
-import com.spooklink.app.data.PendingQuestion
+import com.spooklink.app.data.PendingAction
 import com.spooklink.app.data.SessionPrefs
 import com.spooklink.app.data.SessionStatus
 import com.spooklink.app.data.SessionView
 import com.spooklink.app.data.SpookLinkRepository
+import com.spooklink.app.data.buildQuestionAnswers
 import kotlinx.coroutines.delay
 import java.time.Instant
 
@@ -258,7 +266,11 @@ private fun SessionCard(
 
             val pending = session.pendingAction
             if (pending != null) {
-                PendingActionBlock(pending.title, pending.questions)
+                PendingActionBlock(
+                    sessionId = session.sessionId,
+                    pending = pending,
+                    connected = focusEnabled,
+                )
             }
 
             Row(
@@ -301,7 +313,20 @@ private fun StatusBadge(status: SessionStatus) {
 }
 
 @Composable
-private fun PendingActionBlock(title: String, questions: List<PendingQuestion>) {
+private fun PendingActionBlock(
+    sessionId: String,
+    pending: PendingAction,
+    connected: Boolean,
+) {
+    val selections = remember(pending.requestId, pending.questions) {
+        mutableStateMapOf<String, Set<String>>()
+    }
+    val freeTexts = remember(pending.requestId, pending.questions) {
+        mutableStateMapOf<String, String>()
+    }
+    var submitted by remember(pending.requestId, pending.kind) { mutableStateOf(false) }
+    val isQuestion = pending.kind == "question" && pending.questions.isNotEmpty()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -310,22 +335,129 @@ private fun PendingActionBlock(title: String, questions: List<PendingQuestion>) 
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = title.ifBlank { "Accion pendiente" },
+            text = pending.title.ifBlank { "Accion pendiente" },
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = Color(0xFF92400E),
         )
-        questions.forEach { question ->
-            if (question.question.isNotBlank()) {
+
+        if (isQuestion) {
+            pending.questions.forEach { question ->
+                val key = question.id.ifBlank { question.header }
+                val selected = selections[key].orEmpty()
+
+                if (question.header.isNotBlank()) {
+                    Text(
+                        text = question.header,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF78350F),
+                    )
+                }
+                if (question.question.isNotBlank()) {
+                    Text(
+                        text = question.question,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFF78350F),
+                    )
+                }
+                question.options.forEach { option ->
+                    val isSelected = selected.contains(option)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selections[key] = if (question.multiSelect) {
+                                    if (isSelected) selected - option else selected + option
+                                } else {
+                                    setOf(option)
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (question.multiSelect) {
+                            Checkbox(checked = isSelected, onCheckedChange = null)
+                        } else {
+                            RadioButton(selected = isSelected, onClick = null)
+                        }
+                        Text(
+                            text = option,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF78350F),
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                }
+                if (question.allowFreeformInput) {
+                    OutlinedTextField(
+                        value = freeTexts[key].orEmpty(),
+                        onValueChange = { freeTexts[key] = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("Respuesta libre") },
+                    )
+                }
+            }
+
+            if (pending.answerable) {
+                Button(
+                    onClick = {
+                        val answers = buildQuestionAnswers(pending.questions, selections, freeTexts)
+                        val requestId = pending.requestId
+                        if (answers.isEmpty() || requestId.isNullOrBlank()) {
+                            return@Button
+                        }
+                        SpookLinkRepository.answerQuestion(sessionId, requestId, answers)
+                        submitted = true
+                    },
+                    enabled = connected && !submitted && !pending.requestId.isNullOrBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (submitted) "Respuesta enviada" else "Enviar respuesta")
+                }
+            } else {
                 Text(
-                    text = question.question,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF78350F),
+                    text = "Pregunta del chat CLI: responde en VS Code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF92400E),
                 )
             }
-            if (question.options.isNotEmpty()) {
+        } else {
+            if (pending.tool.isNotBlank()) {
                 Text(
-                    text = question.options.joinToString(" · "),
+                    text = "Herramienta: ${pending.tool}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF92400E),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        SpookLinkRepository.approvalDecision(sessionId, true)
+                        submitted = true
+                    },
+                    enabled = connected && !submitted,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Permitir")
+                }
+                OutlinedButton(
+                    onClick = {
+                        SpookLinkRepository.approvalDecision(sessionId, false)
+                        submitted = true
+                    },
+                    enabled = connected && !submitted,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Denegar")
+                }
+            }
+            if (submitted) {
+                Text(
+                    text = "Decision enviada",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF92400E),
                 )

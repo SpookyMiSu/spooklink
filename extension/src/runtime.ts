@@ -34,13 +34,25 @@ export function readRuntime(): RuntimeFile | undefined {
   }
 }
 
-export function pollFocus(windowId: string, token: string, timeoutMs = 20000): Promise<string | undefined> {
+export interface WindowAction {
+  kind: "focus" | "answer" | "approval" | string;
+  sessionId: string;
+  requestId?: string;
+  answers?: unknown;
+  approve?: boolean;
+}
+
+export function pollAction(
+  windowId: string,
+  token: string,
+  timeoutMs = 20000,
+): Promise<WindowAction | undefined> {
   const runtime = readRuntime();
   if (!runtime) {
     return Promise.reject(new Error("El motor de SpookLink no esta iniciado."));
   }
-  const route = `/v1/windows/${encodeURIComponent(windowId)}/focus`;
-  return new Promise<string | undefined>((resolve, reject) => {
+  const route = `/v1/windows/${encodeURIComponent(windowId)}/actions`;
+  return new Promise<WindowAction | undefined>((resolve, reject) => {
     const request = http.request(
       {
         host: "127.0.0.1",
@@ -65,8 +77,12 @@ export function pollFocus(windowId: string, token: string, timeoutMs = 20000): P
           }
           try {
             const raw = Buffer.concat(chunks).toString("utf8");
-            const parsed = JSON.parse(raw) as { sessionId?: string };
-            resolve(parsed.sessionId);
+            const parsed = JSON.parse(raw) as WindowAction;
+            if (!parsed || typeof parsed.sessionId !== "string") {
+              reject(new Error("Respuesta invalida del motor."));
+              return;
+            }
+            resolve(parsed);
           } catch {
             reject(new Error("Respuesta invalida del motor."));
           }

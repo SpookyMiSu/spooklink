@@ -12,8 +12,10 @@ import {
   resolveHookBinary,
   stopDaemonByRuntime,
 } from "./daemon";
+import { executeAction, reportAction } from "./actions";
 import { showPhone } from "./phone";
-import { pollFocus, readRuntime, requestLocal } from "./runtime";
+import { pollAction, readRuntime, requestLocal } from "./runtime";
+import { SpookLinkSidebarProvider } from "./sidebar";
 
 const execFile = promisify(cp.execFile);
 
@@ -73,18 +75,36 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.manageDevices", () => manageDevices()),
     vscode.commands.registerCommand("spooklink.showMirror", () => showMirror()),
     vscode.commands.registerCommand("spooklink.stopMirror", () => stopMirror()),
+    vscode.commands.registerCommand("spooklink.openSidebar", () =>
+      vscode.commands.executeCommand("workbench.view.extension.spooklink"),
+    ),
+  );
+
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(
+      "spooklink.sidebar",
+      new SpookLinkSidebarProvider(context),
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
   );
 
   void activateEngine(context);
   const timer = setInterval(() => {
     void sendHeartbeatIfRunning();
-  }, 15_000);
+  }, 5_000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
-  const focusState = { active: true };
-  void focusLoop(focusState);
+  context.subscriptions.push(
+    vscode.window.onDidChangeWindowState((state) => {
+      if (state.focused) {
+        void sendHeartbeatIfRunning();
+      }
+    }),
+  );
+  const actionState = { active: true };
+  void actionLoop(actionState);
   context.subscriptions.push({
     dispose: () => {
-      focusState.active = false;
+      actionState.active = false;
     },
   });
 }
@@ -93,7 +113,7 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function focusLoop(state: { active: boolean }): Promise<void> {
+async function actionLoop(state: { active: boolean }): Promise<void> {
   while (state.active) {
     const runtime = readRuntime();
     if (!runtime) {
@@ -106,43 +126,15 @@ async function focusLoop(state: { active: boolean }): Promise<void> {
       continue;
     }
     try {
-      const sessionId = await pollFocus(instanceId, runtime.localToken);
-      if (sessionId) {
-        await focusChat(sessionId);
+      const action = await pollAction(instanceId, runtime.localToken);
+      if (action) {
+        const result = await executeAction(action);
+        await reportAction(action.kind, action.sessionId, result);
       }
     } catch {
       await wait(2_000);
     }
   }
-}
-
-async function focusChat(sessionId: string): Promise<void> {
-  const candidates = [
-    "workbench.action.chat.open",
-    "workbench.action.chat.focus",
-    "workbench.panel.chat.view.copilot.focus",
-  ];
-  try {
-    const commands = await vscode.commands.getCommands(true);
-    for (const command of candidates) {
-      if (!commands.includes(command)) {
-        continue;
-      }
-      try {
-        await vscode.commands.executeCommand(command);
-        vscode.window.setStatusBarMessage(
-          `SpookLink: chat enfocado (${sessionId.slice(0, 8)})`,
-          2_500,
-        );
-        return;
-      } catch {
-        // Probar el siguiente comando disponible.
-      }
-    }
-  } catch {
-    // Sin API de comandos disponible; solo se registra el intento.
-  }
-  vscode.window.setStatusBarMessage("SpookLink: solicitud de foco recibida", 2_500);
 }
 
 async function activateEngine(context: vscode.ExtensionContext): Promise<void> {
@@ -158,14 +150,34 @@ async function activateEngine(context: vscode.ExtensionContext): Promise<void> {
   await registerWindowIfRunning();
 }
 
+/// Copia el hook a `~/.spooklink/bin` para que la configuracion de hooks no
+/// dependa de la carpeta versionada de la extension (que cambia al actualizar).
+function stableHookBinary(source: string): string {
+  const name = process.platform === "win32" ? "spooklink-hook.exe" : "spooklink-hook";
+  const targetDir = path.join(os.homedir(), ".spooklink", "bin");
+  const target = path.join(targetDir, name);
+  try {
+    const sourceSize = fs.statSync(source).size;
+    const currentSize = fs.existsSync(target) ? fs.statSync(target).size : -1;
+    if (currentSize !== sourceSize) {
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.copyFileSync(source, target);
+    }
+    return target;
+  } catch {
+    return source;
+  }
+}
+
 async function installHooks(context: vscode.ExtensionContext): Promise<void> {
-  const hookBinary = resolveHookBinary(context.extensionPath);
-  if (!hookBinary) {
+  const resolved = resolveHookBinary(context.extensionPath);
+  if (!resolved) {
     void vscode.window.showErrorMessage(
       'SpookLink: no se encontro "spooklink-hook". Compila con "cargo build --workspace" o configura spooklink.hookPath.',
     );
     return;
   }
+  const hookBinary = stableHookBinary(resolved);
 
   const hooksDir = path.join(os.homedir(), ".copilot", "hooks");
   const hookFile = path.join(hooksDir, "spooklink-dev.json");
@@ -511,6 +523,7 @@ function windowRegistration(): {
   workspaceName: string;
   workspaces: string[];
   pid: number;
+  focused: boolean;
 } {
   const workspaces = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
   const workspaceFile = vscode.workspace.workspaceFile;
@@ -522,6 +535,7 @@ function windowRegistration(): {
     workspaceName,
     workspaces,
     pid: process.pid,
+    focused: vscode.window.state.focused,
   };
 }
 

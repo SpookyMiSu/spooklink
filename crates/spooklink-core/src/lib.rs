@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use spooklink_protocol::{
-    HookEvent, HookEventKind, PendingAction, PendingKind, SessionStatus, SessionView,
+    attach_question_ids, is_local_question_tool, HookEvent, HookEventKind, PendingAction,
+    PendingKind, SessionStatus, SessionView,
 };
 
 pub mod transcripts;
@@ -103,14 +104,23 @@ impl SessionTracker {
                 if event.is_question_event() {
                     state.status = SessionStatus::NeedsInput;
                     state.tool = non_empty(Some(tool.clone()));
+                    let questions = attach_question_ids(
+                        event.questions.clone(),
+                        event.tool_call_id.as_deref(),
+                    );
+                    let title = event
+                        .title
+                        .clone()
+                        .or_else(|| questions.first().map(|question| question.header.clone()))
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| "Pregunta pendiente".to_string());
                     state.pending_action = Some(PendingAction {
                         kind: PendingKind::Question,
                         tool: tool.clone(),
-                        title: event
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| "Pregunta pendiente".to_string()),
-                        questions: event.questions.clone(),
+                        title,
+                        questions,
+                        request_id: event.tool_call_id.clone(),
+                        answerable: is_local_question_tool(&tool),
                     });
                 } else {
                     state.status = SessionStatus::Working;
@@ -154,6 +164,8 @@ impl SessionTracker {
                             .clone()
                             .unwrap_or_else(|| "Aprobacion pendiente".to_string()),
                         questions: Vec::new(),
+                        request_id: event.tool_call_id.clone(),
+                        answerable: true,
                     });
                 } else {
                     state.status = SessionStatus::Working;
@@ -284,6 +296,7 @@ mod tests {
             session_id: Some("s1".to_string()),
             cwd: Some("C:\\work\\demo".to_string()),
             tool_name: None,
+            tool_call_id: None,
             title: None,
             questions: Vec::new(),
             recoverable: None,
@@ -301,11 +314,15 @@ mod tests {
 
         let mut question_event = event(HookEventKind::PreToolUse);
         question_event.tool_name = Some("vscode_askQuestions".to_string());
+        question_event.tool_call_id = Some("call-42".to_string());
         question_event.title = Some("Alcance".to_string());
         question_event.questions = vec![PendingQuestion {
+            id: String::new(),
             header: "Alcance".to_string(),
             question: "Con que arrancamos?".to_string(),
             options: vec!["Viajes".to_string()],
+            multi_select: false,
+            allow_freeform_input: true,
         }];
 
         let waiting = tracker.apply_hook_event(&question_event);
@@ -313,6 +330,8 @@ mod tests {
         let pending = waiting.pending_action.expect("pending action");
         assert_eq!(pending.kind, PendingKind::Question);
         assert_eq!(pending.questions.len(), 1);
+        assert_eq!(pending.request_id.as_deref(), Some("call-42"));
+        assert_eq!(pending.questions[0].id, "call-42:0");
 
         let done = tracker.apply_hook_event(&event(HookEventKind::AgentStop));
         assert_eq!(done.status, SessionStatus::Done);

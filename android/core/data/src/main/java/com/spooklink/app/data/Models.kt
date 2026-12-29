@@ -1,6 +1,7 @@
 package com.spooklink.app.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class EquipmentInfo(
@@ -10,9 +11,12 @@ data class EquipmentInfo(
 
 @Serializable
 data class PendingQuestion(
+    val id: String = "",
     val header: String = "",
     val question: String = "",
     val options: List<String> = emptyList(),
+    val multiSelect: Boolean = false,
+    val allowFreeformInput: Boolean = true,
 )
 
 @Serializable
@@ -21,6 +25,8 @@ data class PendingAction(
     val tool: String = "",
     val title: String = "",
     val questions: List<PendingQuestion> = emptyList(),
+    val requestId: String? = null,
+    val answerable: Boolean = true,
 )
 
 @Serializable
@@ -79,11 +85,35 @@ data class FocusResultMessage(
     val message: String? = null,
 )
 
+@Serializable
+data class QuestionAnswerMessage(
+    val type: String = "question_answer",
+    val sessionId: String,
+    val requestId: String,
+    val answers: JsonObject,
+)
+
+@Serializable
+data class ApprovalDecisionMessage(
+    val type: String = "approval_decision",
+    val sessionId: String,
+    val approve: Boolean,
+)
+
+@Serializable
+data class ActionResultMessage(
+    val kind: String = "",
+    val sessionId: String = "",
+    val ok: Boolean = false,
+    val message: String? = null,
+)
+
 sealed interface DaemonIncoming {
     data class Snapshot(val value: SnapshotMessage) : DaemonIncoming
     data class SessionUpdated(val value: SessionView) : DaemonIncoming
     data class SessionRemoved(val sessionId: String) : DaemonIncoming
     data class FocusResult(val value: FocusResultMessage) : DaemonIncoming
+    data class ActionResult(val value: ActionResultMessage) : DaemonIncoming
     data class AuthError(val code: String, val message: String) : DaemonIncoming
     data object Pong : DaemonIncoming
     data object Unknown : DaemonIncoming

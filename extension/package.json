@@ -2,7 +2,7 @@
   "name": "spooklink",
   "displayName": "SpookLink",
   "description": "Conecta VS Code con tu telefono Android en local para seguir sesiones de Copilot y abrir webs locales.",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "publisher": "spooklink",
   "license": "MIT",
   "engines": {
@@ -16,6 +16,24 @@
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "spooklink",
+          "title": "SpookLink",
+          "icon": "media/spooklink.svg"
+        }
+      ]
+    },
+    "views": {
+      "spooklink": [
+        {
+          "type": "webview",
+          "id": "spooklink.sidebar",
+          "name": "SpookLink"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "spooklink.showQr",
@@ -52,6 +70,10 @@
       {
         "command": "spooklink.stopMirror",
         "title": "SpookLink: Detener espejo fluido"
+      },
+      {
+        "command": "spooklink.openSidebar",
+        "title": "SpookLink: Abrir panel lateral"
       }
     ],
     "configuration": {

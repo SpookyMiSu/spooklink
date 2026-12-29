@@ -128,10 +128,58 @@ struct ErrorResponse {
     message: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct FocusPollResponse {
+struct WindowAction {
+    kind: String,
     session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answers: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approve: Option<bool>,
+}
+
+impl WindowAction {
+    fn focus(session_id: String) -> Self {
+        Self {
+            kind: "focus".to_string(),
+            session_id,
+            request_id: None,
+            answers: None,
+            approve: None,
+        }
+    }
+
+    fn answer(session_id: String, request_id: String, answers: serde_json::Value) -> Self {
+        Self {
+            kind: "answer".to_string(),
+            session_id,
+            request_id: Some(request_id),
+            answers: Some(answers),
+            approve: None,
+        }
+    }
+
+    fn approval(session_id: String, approve: bool) -> Self {
+        Self {
+            kind: "approval".to_string(),
+            session_id,
+            request_id: None,
+            answers: None,
+            approve: Some(approve),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionReport {
+    kind: String,
+    session_id: String,
+    ok: bool,
+    message: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,11 +193,6 @@ struct DeviceSummary {
 #[serde(rename_all = "camelCase")]
 struct RevokeRequest {
     device_id: String,
-}
-
-#[derive(Debug, Clone)]
-struct FocusPending {
-    session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,7 +241,7 @@ struct AppState {
     devices: Mutex<Vec<DeviceRecord>>,
     pairing: Mutex<Option<PairingSession>>,
     windows: Mutex<Vec<WindowRegistration>>,
-    focus_queues: Mutex<HashMap<String, VecDeque<FocusPending>>>,
+    focus_queues: Mutex<HashMap<String, VecDeque<WindowAction>>>,
     focus_notify: Notify,
     revocations: broadcast::Sender<String>,
     tx: broadcast::Sender<DaemonMessage>,
@@ -324,7 +367,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/hooks/event", post(hook_event))
         .route("/v1/sessions", get(sessions))
         .route("/v1/windows", get(windows))
-        .route("/v1/windows/{window_id}/focus", get(focus_poll))
+        .route("/v1/windows/{window_id}/actions", get(action_poll))
+        .route("/v1/actions/result", post(action_report))
         .route("/v1/adb/devices", get(adb_devices))
         .route("/v1/scrcpy/status", get(scrcpy_status))
         .route("/v1/scrcpy/start", post(scrcpy_start))
@@ -556,7 +600,7 @@ async fn window_unregister(
     Ok(Json(OkResponse { ok: true }))
 }
 
-async fn focus_poll(
+async fn action_poll(
     AxumPath(window_id): AxumPath<String>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -570,15 +614,12 @@ async fn focus_poll(
             let mut queues = state.focus_queues.lock().await;
             queues.get_mut(&window_id).and_then(|queue| queue.pop_front())
         };
-        if let Some(pending) = pending {
+        if let Some(action) = pending {
             info!(
-                "foco entregado a ventana {} para sesion {}",
-                window_id, pending.session_id
+                "accion {} entregada a ventana {} para sesion {}",
+                action.kind, window_id, action.session_id
             );
-            return Json(FocusPollResponse {
-                session_id: pending.session_id,
-            })
-            .into_response();
+            return Json(action).into_response();
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -586,6 +627,28 @@ async fn focus_poll(
         }
         let _ = tokio::time::timeout(remaining, state.focus_notify.notified()).await;
     }
+}
+
+async fn action_report(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(report): Json<ActionReport>,
+) -> Result<Json<OkResponse>, ApiError> {
+    require_local(&state, &headers)?;
+    info!(
+        "resultado de accion {} en sesion {}: ok={} {}",
+        report.kind,
+        report.session_id,
+        report.ok,
+        report.message.clone().unwrap_or_default()
+    );
+    let _ = state.tx.send(DaemonMessage::ActionResult {
+        kind: report.kind,
+        session_id: report.session_id,
+        ok: report.ok,
+        message: report.message,
+    });
+    Ok(Json(OkResponse { ok: true }))
 }
 
 fn adb_api_error(adb_error: AdbError) -> ApiError {
@@ -891,9 +954,14 @@ fn resolve_window_id(
         }
     }
 
+    if let Some(window) = windows.iter().find(|window| window_matches_project(window)) {
+        return Some(window.window_id.clone());
+    }
+    // Sesiones sin proyecto reconocible (p. ej. chats del CLI): se usa la
+    // ultima ventana enfocada que la extension reporto.
     windows
         .iter()
-        .find(|window| window_matches_project(window))
+        .find(|window| window.focused)
         .map(|window| window.window_id.clone())
 }
 
@@ -918,17 +986,33 @@ async fn reassign_session_windows(state: &Arc<AppState>) {
     }
 }
 
-async fn enqueue_focus(state: &Arc<AppState>, window_id: &str, session_id: &str) {
+async fn enqueue_action(state: &Arc<AppState>, window_id: &str, action: WindowAction) {
     {
         let mut queues = state.focus_queues.lock().await;
         let queue = queues.entry(window_id.to_string()).or_default();
-        if !queue.iter().any(|item| item.session_id == session_id) {
-            queue.push_back(FocusPending {
-                session_id: session_id.to_string(),
-            });
+        let duplicate = action.kind == "focus"
+            && queue
+                .iter()
+                .any(|item| item.kind == "focus" && item.session_id == action.session_id);
+        if !duplicate {
+            queue.push_back(action);
         }
     }
     state.focus_notify.notify_waiters();
+}
+
+async fn resolve_session_window(state: &Arc<AppState>, session_id: &str) -> Result<Option<String>, String> {
+    let session = state
+        .tracker
+        .lock()
+        .await
+        .get(session_id)
+        .ok_or_else(|| "La sesion ya no existe.".to_string())?;
+    if let Some(window_id) = session.window_id {
+        return Ok(Some(window_id));
+    }
+    let windows = windows_snapshot(state).await;
+    Ok(resolve_window_id(&windows, None, &session.project))
 }
 
 async fn run_transcript_watcher(state: Arc<AppState>) {
@@ -1051,43 +1135,157 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                     let _ = send_message(&mut sender, &DaemonMessage::Pong).await;
                                 }
                                 spooklink_protocol::ClientMessage::SessionFocus { session_id } => {
-                                    let session = state.tracker.lock().await.get(&session_id);
-                                    let result = match session {
-                                        Some(view) => {
-                                            let windows = windows_snapshot(&state).await;
-                                            let window_id = view.window_id.clone().or_else(|| {
-                                                resolve_window_id(&windows, None, &view.project)
-                                            });
-                                            match window_id {
-                                                Some(window_id) => {
-                                                    info!(
-                                                        "foco solicitado: sesion {} -> ventana {}",
-                                                        session_id, window_id
-                                                    );
-                                                    enqueue_focus(&state, &window_id, &session_id).await;
-                                                    DaemonMessage::FocusResult {
-                                                        session_id: session_id.clone(),
-                                                        ok: true,
-                                                        window_id: Some(window_id),
-                                                        message: None,
-                                                    }
-                                                }
-                                                None => DaemonMessage::FocusResult {
-                                                    session_id: session_id.clone(),
-                                                    ok: false,
-                                                    window_id: None,
-                                                    message: Some(
-                                                        "No hay una ventana de VS Code asociada a esta sesion."
-                                                            .to_string(),
-                                                    ),
-                                                },
+                                    let result = match resolve_session_window(&state, &session_id).await {
+                                        Ok(Some(window_id)) => {
+                                            info!(
+                                                "foco solicitado: sesion {} -> ventana {}",
+                                                session_id, window_id
+                                            );
+                                            enqueue_action(
+                                                &state,
+                                                &window_id,
+                                                WindowAction::focus(session_id.clone()),
+                                            )
+                                            .await;
+                                            DaemonMessage::FocusResult {
+                                                session_id: session_id.clone(),
+                                                ok: true,
+                                                window_id: Some(window_id),
+                                                message: None,
                                             }
                                         }
-                                        None => DaemonMessage::FocusResult {
+                                        Ok(None) => DaemonMessage::FocusResult {
+                                            session_id: session_id.clone(),
+                                            ok: false,
+                                            window_id: None,
+                                            message: Some(
+                                                "No hay una ventana de VS Code asociada a esta sesion."
+                                                    .to_string(),
+                                            ),
+                                        },
+                                        Err(message) => DaemonMessage::FocusResult {
                                             session_id,
                                             ok: false,
                                             window_id: None,
-                                            message: Some("La sesion ya no existe.".to_string()),
+                                            message: Some(message),
+                                        },
+                                    };
+                                    let _ = send_message(&mut sender, &result).await;
+                                }
+                                spooklink_protocol::ClientMessage::QuestionAnswer {
+                                    session_id,
+                                    request_id,
+                                    answers,
+                                } => {
+                                    let blocked = {
+                                        let tracker = state.tracker.lock().await;
+                                        tracker
+                                            .get(&session_id)
+                                            .and_then(|session| session.pending_action)
+                                            .filter(|action| !action.answerable)
+                                            .map(|action| action.tool)
+                                    };
+                                    let result = if request_id.trim().is_empty() {
+                                        DaemonMessage::ActionResult {
+                                            kind: "answer".to_string(),
+                                            session_id,
+                                            ok: false,
+                                            message: Some(
+                                                "La pregunta no tiene un identificador para responder."
+                                                    .to_string(),
+                                            ),
+                                        }
+                                    } else if let Some(tool) = blocked {
+                                        DaemonMessage::ActionResult {
+                                            kind: "answer".to_string(),
+                                            session_id,
+                                            ok: false,
+                                            message: Some(format!(
+                                                "La pregunta viene de {tool} (chat CLI) y aun no se puede responder desde aqui."
+                                            )),
+                                        }
+                                    } else {
+                                        match resolve_session_window(&state, &session_id).await {
+                                            Ok(Some(window_id)) => {
+                                                info!(
+                                                    "respuesta a pregunta: sesion {} -> ventana {}",
+                                                    session_id, window_id
+                                                );
+                                                enqueue_action(
+                                                    &state,
+                                                    &window_id,
+                                                    WindowAction::answer(
+                                                        session_id.clone(),
+                                                        request_id,
+                                                        answers,
+                                                    ),
+                                                )
+                                                .await;
+                                                DaemonMessage::ActionResult {
+                                                    kind: "answer".to_string(),
+                                                    session_id,
+                                                    ok: true,
+                                                    message: None,
+                                                }
+                                            }
+                                            Ok(None) => DaemonMessage::ActionResult {
+                                                kind: "answer".to_string(),
+                                                session_id,
+                                                ok: false,
+                                                message: Some(
+                                                    "No hay una ventana de VS Code asociada a esta sesion."
+                                                        .to_string(),
+                                                ),
+                                            },
+                                            Err(message) => DaemonMessage::ActionResult {
+                                                kind: "answer".to_string(),
+                                                session_id,
+                                                ok: false,
+                                                message: Some(message),
+                                            },
+                                        }
+                                    };
+                                    let _ = send_message(&mut sender, &result).await;
+                                }
+                                spooklink_protocol::ClientMessage::ApprovalDecision {
+                                    session_id,
+                                    approve,
+                                } => {
+                                    let result = match resolve_session_window(&state, &session_id).await {
+                                        Ok(Some(window_id)) => {
+                                            info!(
+                                                "decision de aprobacion ({}): sesion {} -> ventana {}",
+                                                if approve { "permitir" } else { "denegar" },
+                                                session_id,
+                                                window_id
+                                            );
+                                            enqueue_action(
+                                                &state,
+                                                &window_id,
+                                                WindowAction::approval(session_id.clone(), approve),
+                                            )
+                                            .await;
+                                            DaemonMessage::ActionResult {
+                                                kind: "approval".to_string(),
+                                                session_id,
+                                                ok: true,
+                                                message: None,
+                                            }
+                                        }
+                                        Ok(None) => DaemonMessage::ActionResult {
+                                            kind: "approval".to_string(),
+                                            session_id,
+                                            ok: false,
+                                            message: Some(
+                                                "No hay una ventana de VS Code asociada a esta sesion."
+                                                    .to_string(),
+                                            ),
+                                        },
+                                        Err(message) => DaemonMessage::ActionResult {
+                                            kind: "approval".to_string(),
+                                            session_id,
+                                            ok: false,
+                                            message: Some(message),
                                         },
                                     };
                                     let _ = send_message(&mut sender, &result).await;
@@ -1282,6 +1480,7 @@ mod tests {
             workspace_name: name.to_string(),
             workspaces: workspaces.iter().map(|item| item.to_string()).collect(),
             pid: None,
+            focused: false,
         }
     }
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -71,7 +72,31 @@ object SpookLinkRepository {
             _focusResult.value = "Sin conexion con el equipo"
             return
         }
-        val payload = json.encodeToString(ClientFocus.serializer(), ClientFocus(sessionId = sessionId))
+        val payload = json.encodeToString(ClientFocus(sessionId = sessionId))
+        socket.send(payload)
+    }
+
+    fun answerQuestion(sessionId: String, requestId: String, answers: JsonObject) {
+        val socket = activeSocket.get()
+        if (socket == null) {
+            _focusResult.value = "Sin conexion con el equipo"
+            return
+        }
+        val payload = json.encodeToString(
+            QuestionAnswerMessage(sessionId = sessionId, requestId = requestId, answers = answers),
+        )
+        socket.send(payload)
+    }
+
+    fun approvalDecision(sessionId: String, approve: Boolean) {
+        val socket = activeSocket.get()
+        if (socket == null) {
+            _focusResult.value = "Sin conexion con el equipo"
+            return
+        }
+        val payload = json.encodeToString(
+            ApprovalDecisionMessage(sessionId = sessionId, approve = approve),
+        )
         socket.send(payload)
     }
 
@@ -117,7 +142,6 @@ object SpookLinkRepository {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 activeSocket.set(webSocket)
                 val auth = json.encodeToString(
-                    ClientAuth.serializer(),
                     ClientAuth(token = paired.token, deviceId = paired.deviceId),
                 )
                 webSocket.send(auth)
@@ -198,6 +222,16 @@ object SpookLinkRepository {
                 }
                 return false
             }
+            is DaemonIncoming.ActionResult -> {
+                val value = incoming.value
+                _focusResult.value = when {
+                    !value.ok -> value.message ?: "No se pudo completar la accion"
+                    value.kind == "answer" -> "Respuesta enviada"
+                    value.kind == "approval" -> "Decision enviada"
+                    else -> value.message ?: "Accion completada"
+                }
+                return false
+            }
             is DaemonIncoming.AuthError -> {
                 _connection.value = ConnectionStatus.Disconnected
                 if (incoming.code == "revoked") {
@@ -248,19 +282,22 @@ object SpookLinkRepository {
         return runCatching {
             when (type) {
                 "snapshot" -> DaemonIncoming.Snapshot(
-                    json.decodeFromJsonElement(SnapshotMessage.serializer(), root),
+                    json.decodeFromJsonElement<SnapshotMessage>(root),
                 )
                 "session_updated" -> DaemonIncoming.SessionUpdated(
-                    json.decodeFromJsonElement(SessionUpdatedMessage.serializer(), root).session,
+                    json.decodeFromJsonElement<SessionUpdatedMessage>(root).session,
                 )
                 "session_removed" -> DaemonIncoming.SessionRemoved(
-                    json.decodeFromJsonElement(SessionRemovedMessage.serializer(), root).sessionId,
+                    json.decodeFromJsonElement<SessionRemovedMessage>(root).sessionId,
                 )
                 "focus_result" -> DaemonIncoming.FocusResult(
-                    json.decodeFromJsonElement(FocusResultMessage.serializer(), root),
+                    json.decodeFromJsonElement<FocusResultMessage>(root),
+                )
+                "action_result" -> DaemonIncoming.ActionResult(
+                    json.decodeFromJsonElement<ActionResultMessage>(root),
                 )
                 "error" -> {
-                    val error = json.decodeFromJsonElement(ErrorMessage.serializer(), root)
+                    val error = json.decodeFromJsonElement<ErrorMessage>(root)
                     DaemonIncoming.AuthError(error.code, error.message)
                 }
                 "pong" -> DaemonIncoming.Pong
