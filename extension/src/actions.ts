@@ -10,6 +10,23 @@ const QUESTION_ANSWER_COMMAND = "_chat.notifyQuestionCarouselAnswer";
 const ACCEPT_TOOL_COMMAND = "workbench.action.chat.acceptTool";
 const SKIP_TOOL_COMMAND = "workbench.action.chat.skipTool";
 
+/**
+ * Recurso de la sesion de chat local (`vscode-chat-session://local/<base64url>`).
+ * VS Code lo usa para encontrar el widget de esa sesion aunque no tenga el foco.
+ */
+export function chatSessionResource(sessionId: string): vscode.Uri | undefined {
+  const trimmed = sessionId.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const encoded = Buffer.from(trimmed, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+  return vscode.Uri.parse(`vscode-chat-session://local/${encoded}`);
+}
+
 export async function focusChat(sessionId: string): Promise<void> {
   const candidates = [
     "workbench.action.chat.open",
@@ -62,10 +79,18 @@ export async function answerQuestion(
 }
 
 export async function approvalDecision(sessionId: string, approve: boolean): Promise<ActionResult> {
-  await focusChat(sessionId);
   const command = approve ? ACCEPT_TOOL_COMMAND : SKIP_TOOL_COMMAND;
+  const sessionResource = chatSessionResource(sessionId);
   try {
-    await vscode.commands.executeCommand(command);
+    // `acceptTool`/`skipTool` sin argumento actuan sobre `lastFocusedWidget`, que
+    // solo existe si el chat tiene foco. Con `sessionResource` VS Code busca el
+    // widget de esa sesion por su recurso y funciona aunque el foco este en un
+    // editor, terminal o en otra sesion.
+    if (sessionResource) {
+      await vscode.commands.executeCommand(command, { sessionResource });
+    } else {
+      await vscode.commands.executeCommand(command);
+    }
     vscode.window.setStatusBarMessage(
       approve ? "SpookLink: herramienta permitida" : "SpookLink: herramienta denegada",
       2_500,

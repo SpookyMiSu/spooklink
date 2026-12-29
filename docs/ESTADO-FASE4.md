@@ -168,6 +168,37 @@
   Spooktrace» y «Análisis de SpookLink con Rust».
 - Panel lateral y extensión 0.1.9 instalados; APK instalado.
 
+## Confirmar permisos sin foco en el chat (2026-12-29)
+
+### Qué fallaba
+
+- Al pulsar «Permitir»/«Denegar» desde el móvil o el panel, si el usuario no
+  estaba dentro de la vista de chat no pasaba nada; dentro del chat sí.
+- Causa (vista en `workbench.desktop.main.js`): `workbench.action.chat.acceptTool`
+  y `workbench.action.chat.skipTool` sin argumentos actúan sobre
+  `chatWidgetService.lastFocusedWidget`, que solo existe si la vista de chat tuvo
+  el foco; si el foco está en un editor, terminal o en otra sesión de chat no
+  hay widget donde confirmar (o sería el equivocado).
+- El comando sí acepta `{ sessionResource }` y con él busca el widget de esa
+  sesión (`getWidgetBySessionResource`) sin depender del foco.
+
+### Entregado
+
+- `extension/src/actions.ts`: `chatSessionResource(sessionId)` construye
+  `vscode-chat-session://local/<base64url(sessionId)>` (mismo formato que VS
+  Code: esquema `vscode-chat-session`, autoridad `local`, base64url sin
+  padding) y `approvalDecision` ejecuta `acceptTool`/`skipTool` con
+  `{ sessionResource }`. Ya no hace falta enfocar el chat antes.
+- Requiere recargar la ventana de VS Code (`Developer: Reload Window`) o
+  reiniciar para que se cargue la extensión 0.2.0.
+
+### Verificación
+
+- `pnpm run typecheck` y `pnpm run build` verdes; VSIX 0.2.0 instalado.
+- La codificación coincide con el recurso que VS Code guarda para una sesión
+  real (`vscode-chat-session://local/MjE5ODkxMzItMGIyNy00ZjkwLTg5MzYtZmIyOTM4OGQ1MzQz`
+  para `21989132-0b27-4f90-8936-fb29388d5343`).
+
 ## Límites conocidos
 
 - Responder una elicitación del chat CLI (`ask_user`) no está soportado: VS Code

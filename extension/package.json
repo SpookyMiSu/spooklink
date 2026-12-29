@@ -2,7 +2,7 @@
   "name": "spooklink",
   "displayName": "SpookLink",
   "description": "Conecta VS Code con tu telefono Android en local para seguir sesiones de Copilot y abrir webs locales.",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "publisher": "spooklink",
   "license": "MIT",
   "engines": {
