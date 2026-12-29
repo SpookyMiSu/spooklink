@@ -1530,12 +1530,23 @@ fn detect_lan_ip() -> Option<String> {
 }
 
 /// En Windows comprueba si existe la regla de firewall de SpookLink. Se lee sin
-/// privilegios (`netsh` devuelve 0 solo si la regla existe).
+/// privilegios (`netsh` devuelve 0 solo si la regla existe) y se cachea 15 s
+/// para no lanzar un proceso por cada `/health` (el panel consulta cada 2 s).
 #[cfg(windows)]
 fn firewall_rule_present() -> Option<bool> {
     use std::os::windows::process::CommandExt;
+    use std::sync::Mutex;
+    use std::time::Instant;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = std::process::Command::new("netsh")
+    static CACHE: Mutex<Option<(Instant, Option<bool>)>> = Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((at, value)) = *guard {
+            if at.elapsed() < Duration::from_secs(15) {
+                return value;
+            }
+        }
+    }
+    let value = std::process::Command::new("netsh")
         .args([
             "advfirewall",
             "firewall",
@@ -1545,8 +1556,12 @@ fn firewall_rule_present() -> Option<bool> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()?;
-    Some(output.status.success())
+        .ok()
+        .map(|output| output.status.success());
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((Instant::now(), value));
+    }
+    value
 }
 
 #[cfg(not(windows))]

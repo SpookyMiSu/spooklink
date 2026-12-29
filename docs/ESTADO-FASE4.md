@@ -113,6 +113,20 @@
   `127.0.0.1,192.168.1.112`; la app emparejó y quedó **Conectado ·
   127.0.0.1:17891** con las sesiones y respondió a **Enfocar en VS Code**.
 
+### Corrección: ventanas de consola parpadeando
+
+- El guard de `adb reverse` lanza `adb devices -l` y `adb reverse` cada 8 s.
+  Sin `CREATE_NO_WINDOW`, cada `adb` abría una consola visible en Windows (el
+  daemon corre sin consola), así que la ventana de `cmd` aparecía y desaparecía
+  de forma continua. Ahora `adb::run_command` usa `creation_flags(CREATE_NO_WINDOW)`
+  en Windows (cubre también capturas e input del teléfono).
+- `health` cachea 15 s el resultado de `netsh` para no lanzar un proceso en cada
+  consulta (el panel consulta cada 2 s).
+- Las llamadas `adb` de la extensión (`Abrir 9040`) también usan
+  `windowsHide: true`.
+- Verificado durante 15 s con el daemon en LAN: ninguna ventana de consola
+  visible en el escritorio.
+
 ## Límites conocidos
 
 - Responder una elicitación del chat CLI (`ask_user`) no está soportado: VS Code

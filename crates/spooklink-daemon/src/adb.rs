@@ -226,13 +226,19 @@ pub async fn send_input(adb_path: &str, validated: &ValidatedInput) -> Result<()
 }
 
 async fn run_command(adb_path: &str, args: &[&str]) -> Result<Vec<u8>, AdbError> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        Command::new(adb_path).args(args).output(),
-    )
-    .await
-    .map_err(|_| AdbError::CommandFailed("tiempo de espera agotado".to_string()))?
-    .map_err(|error| AdbError::CommandFailed(error.to_string()))?;
+    let mut command = Command::new(adb_path);
+    command.args(args);
+    // Sin esto, cada `adb` lanzado por el daemon (guard de adb reverse, capturas,
+    // input) abre una consola visible en Windows y la ventana parpadea.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .map_err(|_| AdbError::CommandFailed("tiempo de espera agotado".to_string()))?
+        .map_err(|error| AdbError::CommandFailed(error.to_string()))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

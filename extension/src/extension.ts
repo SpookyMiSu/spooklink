@@ -324,16 +324,20 @@ async function showStatus(): Promise<void> {
 async function openWeb9040(): Promise<void> {
   const adb = adbBinary();
   try {
-    await execFile(adb, ["reverse", "tcp:9040", "tcp:9040"]);
-    await execFile(adb, [
-      "shell",
-      "am",
-      "start",
-      "-a",
-      "android.intent.action.VIEW",
-      "-d",
-      "http://127.0.0.1:9040",
-    ]);
+    await execFile(adb, ["reverse", "tcp:9040", "tcp:9040"], { windowsHide: true });
+    await execFile(
+      adb,
+      [
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        "http://127.0.0.1:9040",
+      ],
+      { windowsHide: true },
+    );
     void vscode.window.showInformationMessage(
       "SpookLink: 9040 publicado con adb reverse. Si el telefono bloquea el navegador, desbloquearlo o usar la app de SpookLink.",
     );
