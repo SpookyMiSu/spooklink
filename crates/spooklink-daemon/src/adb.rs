@@ -191,6 +191,16 @@ pub async fn list_devices(adb_path: &str) -> Result<Vec<AdbDevice>, AdbError> {
     Ok(parse_devices(&text))
 }
 
+/// Publica el puerto del daemon en el telefono con `adb reverse`, para que la
+/// app pueda alcanzar el PC por `127.0.0.1` aunque el firewall bloquee la LAN.
+pub async fn ensure_reverse(adb_path: &str, serial: &str, port: u16) -> Result<(), AdbError> {
+    validate_serial(serial)?;
+    let mapping = format!("tcp:{port}");
+    let args = ["-s", serial.trim(), "reverse", &mapping, &mapping];
+    let _ = run_command(adb_path, &args).await?;
+    Ok(())
+}
+
 pub async fn screencap(adb_path: &str, serial: &str) -> Result<Vec<u8>, AdbError> {
     validate_serial(serial)?;
     let serial = serial.trim();

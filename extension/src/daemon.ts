@@ -10,6 +10,8 @@ export interface Health {
   lan: boolean;
   localPort: number;
   lanPort: number;
+  lanHost?: string | null;
+  firewallOk?: boolean | null;
 }
 
 export async function getHealth(): Promise<Health | undefined> {
@@ -26,6 +28,23 @@ export async function getHealth(): Promise<Health | undefined> {
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function resolveAdbBinary(): string {
+  const configured = vscodeConfigPath("adbPath");
+  if (configured) {
+    return configured;
+  }
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA;
+    if (local) {
+      const candidate = path.join(local, "Android", "Sdk", "platform-tools", "adb.exe");
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return "adb";
 }
 
 function binaryName(): string {
@@ -62,10 +81,7 @@ export async function ensureDaemon(
   }
 
   const args = options.lan ? ["--lan"] : [];
-  const adbPath = vscodeConfigPath("adbPath");
-  if (adbPath) {
-    args.push("--adb", adbPath);
-  }
+  args.push("--adb", resolveAdbBinary());
   const scrcpyPath = vscodeConfigPath("scrcpyPath");
   if (scrcpyPath) {
     args.push("--scrcpy", scrcpyPath);

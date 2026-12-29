@@ -9,10 +9,12 @@ import QRCode from "qrcode";
 import {
   ensureDaemon,
   getHealth,
+  resolveAdbBinary,
   resolveHookBinary,
   stopDaemonByRuntime,
 } from "./daemon";
 import { executeAction, reportAction } from "./actions";
+import { ensureFirewallRule } from "./firewall";
 import { showPhone } from "./phone";
 import { pollAction, readRuntime, requestLocal } from "./runtime";
 import { SpookLinkSidebarProvider } from "./sidebar";
@@ -78,6 +80,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("spooklink.openSidebar", () =>
       vscode.commands.executeCommand("workbench.view.extension.spooklink"),
     ),
+    vscode.commands.registerCommand("spooklink.allowFirewall", () => allowFirewall()),
+    vscode.commands.registerCommand("spooklink.disableLan", () => disableLan()),
   );
 
   context.subscriptions.push(
@@ -138,10 +142,12 @@ async function actionLoop(state: { active: boolean }): Promise<void> {
 }
 
 async function activateEngine(context: vscode.ExtensionContext): Promise<void> {
-  const autostart = vscode.workspace.getConfiguration("spooklink").get<boolean>("autostart", true);
+  const config = vscode.workspace.getConfiguration("spooklink");
+  const autostart = config.get<boolean>("autostart", true);
+  const lanAutoStart = config.get<boolean>("lanAutoStart", false);
   if (autostart) {
     try {
-      await ensureDaemon(context.extensionPath, { lan: false });
+      await ensureDaemon(context.extensionPath, { lan: lanAutoStart });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`SpookLink: no se pudo arrancar el motor: ${message}`);
@@ -167,6 +173,31 @@ function stableHookBinary(source: string): string {
   } catch {
     return source;
   }
+}
+
+async function allowFirewall(): Promise<void> {
+  const result = await ensureFirewallRule();
+  if (result.ok) {
+    void vscode.window.showInformationMessage(`SpookLink: ${result.message}`);
+  } else {
+    void vscode.window.showErrorMessage(`SpookLink: ${result.message}`);
+  }
+}
+
+async function disableLan(): Promise<void> {
+  await vscode.workspace
+    .getConfiguration("spooklink")
+    .update("lanAutoStart", false, vscode.ConfigurationTarget.Global);
+  const runtime = readRuntime();
+  const health = runtime ? await getHealth() : undefined;
+  if (runtime && health?.lan) {
+    stopDaemonByRuntime(runtime);
+    void vscode.window.showInformationMessage(
+      "SpookLink: modo LAN desactivado y motor detenido. Genera un QR para volver a activarlo.",
+    );
+    return;
+  }
+  void vscode.window.showInformationMessage("SpookLink: modo LAN desactivado.");
 }
 
 async function installHooks(context: vscode.ExtensionContext): Promise<void> {
@@ -243,6 +274,9 @@ async function showQr(context: vscode.ExtensionContext): Promise<void> {
 
   try {
     const runtime = await ensureDaemon(context.extensionPath, { lan: true });
+    await vscode.workspace
+      .getConfiguration("spooklink")
+      .update("lanAutoStart", true, vscode.ConfigurationTarget.Global);
     const pairing = await requestLocal<PairingStartResponse>(
       "POST",
       "/v1/pairing/start",
@@ -540,8 +574,7 @@ function windowRegistration(): {
 }
 
 function adbBinary(): string {
-  const configured = vscode.workspace.getConfiguration("spooklink").get<string>("adbPath", "").trim();
-  return configured.length > 0 ? configured : "adb";
+  return resolveAdbBinary();
 }
 
 function pairingHtml(pairing: PairingStartResponse, svg: string, expires: string): string {

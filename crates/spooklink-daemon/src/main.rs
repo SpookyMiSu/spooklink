@@ -43,6 +43,9 @@ use watcher::{workspace_storage_root, TranscriptWatcher, WatcherConfig};
 
 const DEFAULT_LOCAL_PORT: u16 = 17890;
 const DEFAULT_LAN_PORT: u16 = 17891;
+/// Nombre de la regla de firewall de Windows que abre los puertos de SpookLink
+/// en la red local (la crea la extension con elevacion UAC).
+const FIREWALL_RULE_NAME: &str = "SpookLink LAN";
 const PAIR_CODE_TTL_SECONDS: i64 = 120;
 
 #[derive(Parser, Debug)]
@@ -103,6 +106,11 @@ struct HealthResponse {
     lan: bool,
     local_port: u16,
     lan_port: u16,
+    /// IP local que se anuncia en el QR (la de la interfaz por defecto).
+    lan_host: Option<String>,
+    /// En Windows: si existe la regla de firewall que permite la LAN.
+    /// `None` en otros sistemas o si no se pudo consultar.
+    firewall_ok: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -307,6 +315,7 @@ async fn main() -> Result<()> {
     write_json(&data_dir.join("runtime.json"), &runtime)?;
 
     tokio::spawn(run_transcript_watcher(state.clone()));
+    tokio::spawn(run_adb_reverse_guard(state.clone()));
 
     let local_app = router(state.clone());
     let local_addr: SocketAddr = ([127, 0, 0, 1], args.local_port).into();
@@ -400,6 +409,12 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
         lan: state.lan_enabled,
         local_port: state.local_port,
         lan_port: state.lan_port,
+        lan_host: detect_lan_ip(),
+        firewall_ok: if state.lan_enabled {
+            firewall_rule_present()
+        } else {
+            None
+        },
     })
 }
 
@@ -436,10 +451,21 @@ async fn pairing_start(
     });
 
     let mut hosts = Vec::new();
-    if let Some(ip) = detect_lan_ip() {
-        hosts.push(ip);
+    let lan_ip = detect_lan_ip();
+    let firewall_blocked = firewall_rule_present() == Some(false);
+    // Si el firewall bloquea la LAN, se anuncia primero 127.0.0.1 para que la
+    // app use adb reverse de inmediato; la IP LAN queda como alternativa.
+    if firewall_blocked {
+        hosts.push("127.0.0.1".to_string());
+        if let Some(ip) = lan_ip {
+            hosts.push(ip);
+        }
+    } else {
+        if let Some(ip) = lan_ip {
+            hosts.push(ip);
+        }
+        hosts.push("127.0.0.1".to_string());
     }
-    hosts.push("127.0.0.1".to_string());
 
     let payload = PairingPayload {
         version: PROTOCOL_VERSION,
@@ -1015,6 +1041,50 @@ async fn resolve_session_window(state: &Arc<AppState>, session_id: &str) -> Resu
     Ok(resolve_window_id(&windows, None, &session.project))
 }
 
+/// Mantiene `adb reverse tcp:<lanPort>` en los dispositivos ADB conectados
+/// mientras el modo LAN esta activo. Asi la app puede emparejar por
+/// `127.0.0.1` aunque el firewall de Windows bloquee el puerto LAN (p. ej. con
+/// la red Wi-Fi en perfil Publico). Se reintenta cada 8 s porque el reverse se
+/// pierde al reconectar ADB.
+async fn run_adb_reverse_guard(state: Arc<AppState>) {
+    let mut applied: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut interval = tokio::time::interval(Duration::from_secs(8));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        if !state.lan_enabled {
+            applied.clear();
+            continue;
+        }
+        let devices = match adb::list_devices(&state.adb_path).await {
+            Ok(devices) => devices,
+            Err(_) => continue,
+        };
+        let mut current: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for device in devices.into_iter().filter(|device| device.state == "device") {
+            current.insert(device.serial.clone());
+            let first_time = !applied.contains(&device.serial);
+            // Se reaplica siempre (es idempotente) porque el reverse se pierde
+            // si se reinicia el servidor ADB o se reconecta el dispositivo.
+            match adb::ensure_reverse(&state.adb_path, &device.serial, state.lan_port).await {
+                Ok(()) => {
+                    if first_time {
+                        applied.insert(device.serial.clone());
+                        info!(
+                            "adb reverse tcp:{} activo en {} (fallback por Wi-Fi/ADB)",
+                            state.lan_port, device.serial
+                        );
+                    }
+                }
+                Err(_) => {
+                    applied.remove(&device.serial);
+                }
+            }
+        }
+        applied.retain(|serial| current.contains(serial));
+    }
+}
+
 async fn run_transcript_watcher(state: Arc<AppState>) {
     let Some(root) = workspace_storage_root() else {
         info!("watcher de transcripts desactivado: sin carpeta workspaceStorage");
@@ -1457,6 +1527,31 @@ fn detect_lan_ip() -> Option<String> {
     } else {
         Some(ip.to_string())
     }
+}
+
+/// En Windows comprueba si existe la regla de firewall de SpookLink. Se lee sin
+/// privilegios (`netsh` devuelve 0 solo si la regla existe).
+#[cfg(windows)]
+fn firewall_rule_present() -> Option<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            &format!("name={FIREWALL_RULE_NAME}"),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    Some(output.status.success())
+}
+
+#[cfg(not(windows))]
+fn firewall_rule_present() -> Option<bool> {
+    None
 }
 
 async fn shutdown_signal() {

@@ -69,11 +69,14 @@ adb shell am start -a android.intent.action.VIEW -d "spooklink://pair?..."
 - El escáner QR y el escaneo de cámara requieren el permiso `CAMERA`.
 - Las notificaciones requieren `POST_NOTIFICATIONS` en Android 13+.
 - El token nunca se guarda en texto plano ni se imprime en logs.
-- Si el firewall de Windows bloquea el puerto LAN `17891`, el emparejamiento
-  intenta las demás direcciones del QR. Como respaldo se puede usar
-  `adb -s <serial> reverse tcp:17891 tcp:17891` y generar el QR; la primera
-  dirección puede ser la IP LAN inaccesible, así que conviene dejar el reverse
-  activo o abrir el puerto en el firewall.
+- Si el firewall de Windows bloquea el puerto LAN `17891`, el daemon mantiene
+  `adb reverse tcp:17891` en los dispositivos ADB conectados (USB o ADB Wi-Fi)
+  y el QR anuncia `127.0.0.1` primero, de modo que la app empareja y conecta por
+  loopback aunque la red Wi-Fi este en perfil Publico. La IP LAN se guarda como
+  direccion de respaldo en la app.
+- Para emparejar por Wi-Fi sin ADB conectado, crea la regla de firewall desde
+  VS Code (`SpookLink: Permitir en el firewall (LAN)` o el boton del panel
+  lateral).
 - El primer intento de compilación puede fallar si el servidor de lenguaje
   Kotlin de VS Code retiene `R.jar`; detener el daemon de Gradle o cerrar el LSP
   y reintentar lo resuelve.

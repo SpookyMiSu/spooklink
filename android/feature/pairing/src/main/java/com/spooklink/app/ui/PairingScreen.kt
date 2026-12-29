@@ -215,6 +215,7 @@ private suspend fun pairWithUri(store: PairingStore, rawUri: String): PairedDevi
     val deviceName = Build.MODEL.ifBlank { "Telefono" }
     val port = info.port.toInt()
     var lastError: Exception? = null
+    val attempts = mutableListOf<String>()
 
     for (host in info.hosts) {
         try {
@@ -227,9 +228,17 @@ private suspend fun pairWithUri(store: PairingStore, rawUri: String): PairedDevi
                 deviceId = deviceId,
                 deviceName = deviceName,
             )
+            // El repositorio intenta primero 127.0.0.1 (adb reverse). Si el QR
+            // emparejo por loopback, se guarda la IP LAN como direccion de
+            // respaldo para cuando no haya ADB disponible.
+            val fallbackHost = if (host == "127.0.0.1") {
+                info.hosts.firstOrNull { it != "127.0.0.1" } ?: host
+            } else {
+                host
+            }
             val device = PairedDevice(
                 pcId = info.pcId,
-                host = host,
+                host = fallbackHost,
                 port = port,
                 fingerprint = info.fingerprint,
                 token = claim.token,
@@ -240,8 +249,17 @@ private suspend fun pairWithUri(store: PairingStore, rawUri: String): PairedDevi
             return device
         } catch (exception: Exception) {
             lastError = exception
+            attempts += "$host: ${exception.message ?: exception.javaClass.simpleName}"
         }
     }
 
-    throw lastError ?: IllegalStateException("No se pudo conectar con ninguna direccion del QR.")
+    val hint = "Revisa que el movil y el PC esten en la misma Wi-Fi y que el firewall de Windows permita SpookLink " +
+        "(panel lateral -> Permitir en firewall, puerto ${info.port})."
+    val detail = attempts.joinToString("; ").takeIf { it.isNotBlank() }
+    val message = if (detail != null) {
+        "No se pudo conectar con ninguna direccion del QR ($detail). $hint"
+    } else {
+        "No se pudo conectar con ninguna direccion del QR. $hint"
+    }
+    throw IllegalStateException(message, lastError)
 }

@@ -76,6 +76,43 @@
 - `ask_user` del chat CLI: un evento `preToolUse` con `toolArgs` en texto JSON se
   parsea y la app muestra sus opciones (antes llegaba sin preguntas).
 
+## Conexión por Wi-Fi (2026-12-29)
+
+### Diagnóstico
+
+- El PC tenía la red Wi-Fi en perfil **Público** y sin regla de firewall: el
+  daemon escuchaba en `0.0.0.0:17891` pero el móvil no alcanzaba ni
+  `192.168.1.112:17891` ni `:17890` (ping y TCP bloqueados).
+- El QR anunciaba primero la IP LAN, así que el emparejamiento por Wi-Fi
+  agotaba el primer host y fallaba de forma poco clara.
+
+### Entregado
+
+- `health` del daemon añade `lanHost` (IP anunciada) y `firewallOk` (`true` si
+  existe la regla de firewall de Windows `SpookLink LAN`, `null` fuera de
+  Windows). El panel lateral muestra `LAN en <ip>:17891` y un aviso de firewall
+  con botón **Permitir en firewall**.
+- Nuevo comando `SpookLink: Permitir en el firewall (LAN)` (crea la regla
+  `SpookLink LAN` para TCP 17890-17891 en perfiles privado y público con UAC).
+- Comando `SpookLink: Desactivar modo LAN` y ajuste `spooklink.lanAutoStart`
+  (opt-in de LAN persistente; se activa al generar un QR y se puede desactivar
+  en el panel o con el comando).
+- **Fallback por `adb reverse`**: con la LAN activa el daemon mantiene
+  `adb reverse tcp:17891` en los dispositivos ADB (USB o ADB Wi-Fi) y el QR
+  anuncia `127.0.0.1` primero cuando el firewall bloquea. La app prueba
+  `127.0.0.1` y luego el host guardado (la IP LAN queda como respaldo).
+- `spooklinkd`/`spooklink-hook` reciben siempre la ruta de `adb` (ajuste
+  `spooklink.adbPath` o `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`).
+- La app acorta el timeout de conexión a 3 s y muestra el detalle de cada host
+  fallido con la pista del firewall en el error de emparejamiento.
+
+### Verificación
+
+- Huawei conectado por **ADB Wi-Fi** (`192.168.1.155:5555`), sin USB:
+  el daemon aplicó `adb reverse tcp:17891` al arrancar; el QR anunció
+  `127.0.0.1,192.168.1.112`; la app emparejó y quedó **Conectado ·
+  127.0.0.1:17891** con las sesiones y respondió a **Enfocar en VS Code**.
+
 ## Límites conocidos
 
 - Responder una elicitación del chat CLI (`ask_user`) no está soportado: VS Code

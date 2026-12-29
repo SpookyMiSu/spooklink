@@ -2,7 +2,7 @@
   "name": "spooklink",
   "displayName": "SpookLink",
   "description": "Conecta VS Code con tu telefono Android en local para seguir sesiones de Copilot y abrir webs locales.",
-  "version": "0.1.3",
+  "version": "0.1.6",
   "publisher": "spooklink",
   "license": "MIT",
   "engines": {
@@ -74,6 +74,14 @@
       {
         "command": "spooklink.openSidebar",
         "title": "SpookLink: Abrir panel lateral"
+      },
+      {
+        "command": "spooklink.allowFirewall",
+        "title": "SpookLink: Permitir en el firewall (LAN)"
+      },
+      {
+        "command": "spooklink.disableLan",
+        "title": "SpookLink: Desactivar modo LAN"
       }
     ],
     "configuration": {
@@ -103,6 +111,11 @@
           "type": "boolean",
           "default": true,
           "description": "Arranca el motor local en loopback al abrir VS Code."
+        },
+        "spooklink.lanAutoStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mantiene el modo LAN activo al abrir VS Code. Se activa al generar un QR y se puede desactivar en cualquier momento."
         }
       }
     }

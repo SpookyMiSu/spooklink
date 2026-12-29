@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import QRCode from "qrcode";
 import { answerQuestion, approvalDecision, focusChat, reportAction } from "./actions";
 import { ensureDaemon, getHealth, stopDaemonByRuntime } from "./daemon";
+import { ensureFirewallRule } from "./firewall";
 import { readRuntime, requestLocal } from "./runtime";
 
 interface PairingStartResponse {
@@ -62,6 +63,7 @@ interface ScrcpyStatus {
 
 interface SettingsValues {
   autostart: boolean;
+  lanAutoStart: boolean;
   daemonPath: string;
   adbPath: string;
   hookPath: string;
@@ -82,6 +84,7 @@ function readSettings(): SettingsValues {
   const config = vscode.workspace.getConfiguration("spooklink");
   return {
     autostart: config.get<boolean>("autostart", true),
+    lanAutoStart: config.get<boolean>("lanAutoStart", false),
     daemonPath: config.get<string>("daemonPath", ""),
     adbPath: config.get<string>("adbPath", ""),
     hookPath: config.get<string>("hookPath", ""),
@@ -95,6 +98,9 @@ async function writeSettings(values: unknown): Promise<SettingsValues> {
   const target = vscode.ConfigurationTarget.Global;
   if (typeof source.autostart === "boolean") {
     await config.update("autostart", source.autostart, target);
+  }
+  if (typeof source.lanAutoStart === "boolean") {
+    await config.update("lanAutoStart", source.lanAutoStart, target);
   }
   for (const key of ["daemonPath", "adbPath", "hookPath", "scrcpyPath"] as const) {
     if (typeof source[key] === "string") {
@@ -171,6 +177,12 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
       case "pair":
         await this.generateQr();
         return;
+      case "allowFirewall": {
+        const result = await ensureFirewallRule();
+        this.post({ type: "notice", ok: result.ok, text: result.message });
+        await this.pushState();
+        return;
+      }
       case "focus": {
         const sessionId = asString(message.sessionId);
         if (sessionId) {
@@ -227,6 +239,35 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
       case "saveSettings": {
         const values = await writeSettings(message.values);
         this.post({ type: "settings", values });
+        const runtime = readRuntime();
+        const health = runtime ? await getHealth() : undefined;
+        if (runtime && health) {
+          if (!values.lanAutoStart && health.lan) {
+            stopDaemonByRuntime(runtime);
+            this.post({
+              type: "notice",
+              ok: true,
+              text: "Ajustes guardados. Modo LAN desactivado y motor detenido.",
+            });
+            await this.pushState();
+            return;
+          }
+          if (values.lanAutoStart && !health.lan) {
+            try {
+              await ensureDaemon(this.context.extensionPath, { lan: true });
+              this.post({
+                type: "notice",
+                ok: true,
+                text: "Ajustes guardados. Modo LAN activado (expone el motor en la red local).",
+              });
+            } catch (error) {
+              const text = error instanceof Error ? error.message : String(error);
+              this.post({ type: "notice", ok: false, text: `No se pudo activar la LAN: ${text}` });
+            }
+            await this.pushState();
+            return;
+          }
+        }
         this.post({
           type: "notice",
           ok: true,
@@ -251,6 +292,10 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
   private async generateQr(): Promise<void> {
     try {
       const runtime = await ensureDaemon(this.context.extensionPath, { lan: true });
+      await vscode.workspace
+        .getConfiguration("spooklink")
+        .update("lanAutoStart", true, vscode.ConfigurationTarget.Global);
+      this.post({ type: "settings", values: readSettings() });
       const pairing = await requestLocal<PairingStartResponse>(
         "POST",
         "/v1/pairing/start",
@@ -430,6 +475,10 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
     <h2>Emparejar telefono (QR)</h2>
     <button id="pair">Generar QR</button>
     <div class="small muted" style="margin-top:6px">Activa el modo LAN con aviso de riesgo; el codigo es de un solo uso.</div>
+    <div id="firewallBox" class="pending" hidden>
+      <div class="small">El firewall de Windows puede estar bloqueando la conexion por Wi-Fi (la red esta en perfil Publico).</div>
+      <div class="actions"><button id="allowFirewall">Permitir en firewall</button></div>
+    </div>
     <div id="qrBox" hidden>
       <div class="qr" id="qrImage"></div>
       <div class="small muted" id="qrInfo"></div>
@@ -465,6 +514,7 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
   <section>
     <h2>Ajustes</h2>
     <label class="option"><input type="checkbox" id="autostart"> Arrancar motor al abrir VS Code</label>
+    <label class="option"><input type="checkbox" id="lanAutoStart"> Mantener LAN activa al abrir VS Code (expone el motor en la red local)</label>
     <div class="field"><label for="daemonPath">Ruta de spooklinkd</label><input type="text" id="daemonPath" placeholder="Automatica"></div>
     <div class="field"><label for="adbPath">Ruta de adb</label><input type="text" id="adbPath" placeholder="PATH"></div>
     <div class="field"><label for="hookPath">Ruta de spooklink-hook</label><input type="text" id="hookPath" placeholder="Automatica"></div>
@@ -486,6 +536,7 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
 
   $('refresh').addEventListener('click', () => post({ type: 'refresh' }));
   $('pair').addEventListener('click', () => post({ type: 'pair' }));
+  $('allowFirewall').addEventListener('click', () => post({ type: 'allowFirewall' }));
   $('showPhone').addEventListener('click', () => post({ type: 'showPhone' }));
   $('stopMirror').addEventListener('click', () => post({ type: 'stopMirror' }));
   $('installHooks').addEventListener('click', () => post({ type: 'installHooks' }));
@@ -495,6 +546,7 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
       type: 'saveSettings',
       values: {
         autostart: $('autostart').checked,
+        lanAutoStart: $('lanAutoStart').checked,
         daemonPath: $('daemonPath').value,
         adbPath: $('adbPath').value,
         hookPath: $('hookPath').value,
@@ -753,11 +805,14 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
       if (health) {
         dot.className = 'dot ok';
         $('title').textContent = 'SpookLink · ' + (health.equipmentId ? health.equipmentId.slice(0, 8) : '');
-        $('status').textContent = 'Motor activo · local ' + health.localPort + ' · LAN ' + (health.lan ? 'activo (' + health.lanPort + ')' : 'desactivado');
+        const lanHost = health.lanHost || 'IP local';
+        $('status').textContent = 'Motor activo · local ' + health.localPort + ' · LAN ' + (health.lan ? 'en ' + lanHost + ':' + health.lanPort : 'desactivado');
+        $('firewallBox').hidden = !(health.lan && health.firewallOk === false);
       } else {
         dot.className = 'dot err';
         $('title').textContent = 'SpookLink';
         $('status').textContent = 'Motor detenido. Genera el QR o abre una ventana con la extension.';
+        $('firewallBox').hidden = true;
       }
       sessions = message.sessions || [];
       renderSessions();
@@ -768,6 +823,7 @@ export class SpookLinkSidebarProvider implements vscode.WebviewViewProvider {
     if (message.type === 'settings') {
       const values = message.values || {};
       $('autostart').checked = !!values.autostart;
+      $('lanAutoStart').checked = !!values.lanAutoStart;
       $('daemonPath').value = values.daemonPath || '';
       $('adbPath').value = values.adbPath || '';
       $('hookPath').value = values.hookPath || '';

@@ -106,10 +106,18 @@ object SpookLinkRepository {
 
     suspend fun runConnection(paired: PairedDevice) {
         var backoff = 1_000L
+        val candidates = buildList {
+            add("127.0.0.1")
+            if (paired.host.isNotBlank() && paired.host != "127.0.0.1") add(paired.host)
+        }
         while (currentCoroutineContext().isActive && !_revoked.value) {
             _connection.value = ConnectionStatus.Connecting
-            val previousStatus = mutableMapOf<String, String>()
-            val reached = connectOnce(paired, previousStatus)
+            var reached = false
+            for (host in candidates) {
+                val previousStatus = mutableMapOf<String, String>()
+                reached = connectOnce(paired, host, previousStatus)
+                if (reached) break
+            }
             _connection.value = ConnectionStatus.Disconnected
             if (_revoked.value) {
                 break
@@ -124,13 +132,14 @@ object SpookLinkRepository {
 
     private suspend fun connectOnce(
         paired: PairedDevice,
+        host: String,
         previousStatus: MutableMap<String, String>,
     ): Boolean = suspendCancellableCoroutine { continuation ->
         val finished = AtomicBoolean(false)
         val firstSnapshot = AtomicBoolean(true)
         var reachedConnected = false
         val client = pinnedClient(paired.fingerprint)
-        val request = Request.Builder().url("wss://${paired.host}:${paired.port}/v1/ws").build()
+        val request = Request.Builder().url("wss://$host:${paired.port}/v1/ws").build()
 
         fun finish() {
             if (finished.compareAndSet(false, true) && continuation.isActive) {
